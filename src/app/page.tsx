@@ -1,0 +1,310 @@
+'use client';
+
+import { Suspense, useEffect, useState } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
+import Link from 'next/link';
+import { ArrowRight, BookOpen, Moon, PlusCircle, Users, X } from 'lucide-react';
+import { loadLastSession, saveSession, type PlayerSession } from '@/lib/client-session';
+import { ROLE_META } from '@/lib/role-info';
+import { RoleIcon } from '@/components/RoleBadge';
+
+function HomeContent() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const queryCode = searchParams.get('code')?.trim().toUpperCase() ?? '';
+
+  const [tab, setTab] = useState<'create' | 'join'>(queryCode ? 'join' : 'create');
+  const [name, setName] = useState('');
+  const [roomCode, setRoomCode] = useState(queryCode);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [showGuide, setShowGuide] = useState(false);
+  const [lastSession, setLastSession] = useState<PlayerSession | null>(null);
+
+  useEffect(() => {
+    setLastSession(loadLastSession());
+  }, []);
+
+  useEffect(() => {
+    if (queryCode) {
+      setTab('join');
+      setRoomCode(queryCode);
+    }
+  }, [queryCode]);
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    const trimmedName = name.trim();
+    if (!trimmedName) {
+      setError('Masukkan nama pemain terlebih dahulu.');
+      return;
+    }
+
+    setLoading(true);
+    setError(null);
+
+    try {
+      if (tab === 'create') {
+        const res = await fetch('/api/rooms', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: trimmedName }),
+        });
+        const data = (await res.json()) as {
+          code?: string;
+          playerId?: string;
+          token?: string;
+          error?: string;
+        };
+        if (!res.ok || !data.code || !data.playerId || !data.token) {
+          throw new Error(data.error ?? 'Gagal membuat room.');
+        }
+        saveSession({
+          code: data.code,
+          playerId: data.playerId,
+          token: data.token,
+          name: trimmedName,
+          updatedAt: Date.now(),
+        });
+        router.push(`/room/${data.code}`);
+      } else {
+        const normalizedCode = roomCode.trim().toUpperCase();
+        if (normalizedCode.length < 4) {
+          throw new Error('Masukkan kode room yang valid (6 huruf/angka).');
+        }
+        const res = await fetch(`/api/rooms/${normalizedCode}/join`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: trimmedName }),
+        });
+        const data = (await res.json()) as {
+          code?: string;
+          playerId?: string;
+          token?: string;
+          error?: string;
+        };
+        if (!res.ok || !data.code || !data.playerId || !data.token) {
+          throw new Error(data.error ?? 'Gagal bergabung ke room.');
+        }
+        saveSession({
+          code: data.code,
+          playerId: data.playerId,
+          token: data.token,
+          name: trimmedName,
+          updatedAt: Date.now(),
+        });
+        router.push(`/room/${data.code}`);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Terjadi kesalahan.');
+      setLoading(false);
+    }
+  }
+
+  return (
+    <main className="bg-night-atmosphere flex min-h-[100dvh] flex-col items-center justify-center px-4 py-10">
+      <div className="w-full max-w-md space-y-6">
+        {/* Hero */}
+        <header className="text-center">
+          <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-3xl border border-amber-400/30 bg-amber-500/15 shadow-lg shadow-amber-500/10">
+            <Moon className="h-8 w-8 text-amber-300" />
+          </div>
+          <h1 className="font-display text-4xl font-bold tracking-wide text-white sm:text-5xl">
+            Werewolf
+          </h1>
+          <p className="mt-2 text-sm leading-relaxed text-slate-400">
+            Game deduksi sosial multipemain. Buat room, scan QR bareng teman, dan temukan serigala di antara kalian.
+          </p>
+        </header>
+
+        {/* Reconnect banner */}
+        {lastSession && (
+          <Link
+            href={`/room/${lastSession.code}`}
+            className="flex items-center justify-between gap-3 rounded-2xl border border-amber-400/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-100 transition hover:bg-amber-500/15"
+          >
+            <div className="min-w-0">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-amber-300">
+                Lanjutkan Sesi Terakhir
+              </p>
+              <p className="truncate font-semibold">
+                {lastSession.name} • Room {lastSession.code}
+              </p>
+            </div>
+            <ArrowRight className="h-4 w-4 shrink-0 text-amber-300" />
+          </Link>
+        )}
+
+        {/* Main Card */}
+        <section className="rounded-3xl border border-white/10 bg-slate-900/75 p-5 shadow-2xl backdrop-blur-xl sm:p-6">
+          <div className="mb-5 grid grid-cols-2 gap-1.5 rounded-2xl bg-slate-950/80 p-1">
+            <button
+              type="button"
+              onClick={() => {
+                setTab('create');
+                setError(null);
+              }}
+              className={`flex min-h-[44px] items-center justify-center gap-2 rounded-xl text-sm font-semibold transition ${
+                tab === 'create'
+                  ? 'bg-amber-500 text-slate-950 shadow'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <PlusCircle className="h-4 w-4" />
+              Buat Room
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setTab('join');
+                setError(null);
+              }}
+              className={`flex min-h-[44px] items-center justify-center gap-2 rounded-xl text-sm font-semibold transition ${
+                tab === 'join'
+                  ? 'bg-amber-500 text-slate-950 shadow'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <Users className="h-4 w-4" />
+              Gabung Room
+            </button>
+          </div>
+
+          <form onSubmit={handleSubmit} className="space-y-4">
+            <div>
+              <label
+                htmlFor="player-name"
+                className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-slate-400"
+              >
+                Nama Pemain
+              </label>
+              <input
+                id="player-name"
+                type="text"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="Misal: Raka"
+                maxLength={20}
+                autoComplete="nickname"
+                className="min-h-[48px] w-full rounded-2xl border border-white/10 bg-white/5 px-4 text-base text-white placeholder:text-slate-500 focus:border-amber-400/60 focus:outline-none"
+              />
+            </div>
+
+            {tab === 'join' && (
+              <div>
+                <label
+                  htmlFor="room-code"
+                  className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-slate-400"
+                >
+                  Kode Room
+                </label>
+                <input
+                  id="room-code"
+                  type="text"
+                  value={roomCode}
+                  onChange={(e) => setRoomCode(e.target.value.toUpperCase())}
+                  placeholder="Contoh: WOLF7K"
+                  maxLength={6}
+                  autoCapitalize="characters"
+                  className="min-h-[48px] w-full rounded-2xl border border-white/10 bg-white/5 px-4 font-mono text-base font-bold tracking-[0.2em] text-white uppercase placeholder:font-sans placeholder:font-normal placeholder:tracking-normal placeholder:text-slate-500 focus:border-amber-400/60 focus:outline-none"
+                />
+              </div>
+            )}
+
+            {error && (
+              <div className="rounded-xl border border-rose-400/30 bg-rose-500/15 px-3.5 py-2.5 text-xs font-medium text-rose-200">
+                {error}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={loading}
+              className="flex min-h-[52px] w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-amber-500 to-orange-500 px-6 text-base font-bold text-slate-950 shadow-lg shadow-amber-500/20 transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {loading
+                ? 'Memproses...'
+                : tab === 'create'
+                  ? 'Buat Room Baru'
+                  : 'Masuk ke Room'}
+              {!loading && <ArrowRight className="h-4 w-4" />}
+            </button>
+          </form>
+        </section>
+
+        {/* How to Play trigger */}
+        <div className="text-center">
+          <button
+            type="button"
+            onClick={() => setShowGuide(true)}
+            className="inline-flex min-h-[44px] items-center gap-2 rounded-xl px-4 text-sm font-medium text-slate-400 transition hover:bg-white/5 hover:text-amber-200"
+          >
+            <BookOpen className="h-4 w-4" />
+            Cara Bermain & Daftar Role
+          </button>
+        </div>
+      </div>
+
+      {/* Guide Modal */}
+      {showGuide && (
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-4 backdrop-blur-sm sm:items-center">
+          <div className="max-h-[85dvh] w-full max-w-lg overflow-y-auto rounded-3xl border border-white/10 bg-slate-900 p-5 shadow-2xl sm:p-6">
+            <div className="mb-4 flex items-center justify-between">
+              <h2 className="font-display text-xl font-bold text-white">
+                Daftar Role Werewolf
+              </h2>
+              <button
+                type="button"
+                onClick={() => setShowGuide(false)}
+                aria-label="Tutup panduan"
+                className="flex h-10 w-10 items-center justify-center rounded-xl text-slate-400 hover:bg-white/10 hover:text-white"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              {Object.values(ROLE_META).map((role) => (
+                <div
+                  key={role.id}
+                  className="flex items-start gap-3 rounded-2xl border border-white/10 bg-white/[0.03] p-3.5"
+                >
+                  <div
+                    className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border ${role.badgeClass}`}
+                  >
+                    <RoleIcon role={role.id} className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <p className="text-sm font-bold text-white">
+                      {role.name}{' '}
+                      <span className="text-xs font-normal text-slate-400">
+                        • {role.teamLabel}
+                      </span>
+                    </p>
+                    <p className="mt-0.5 text-xs leading-relaxed text-slate-300">
+                      {role.shortDesc}
+                    </p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+    </main>
+  );
+}
+
+export default function HomePage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="bg-night-atmosphere flex min-h-[100dvh] items-center justify-center text-sm text-slate-400">
+          Memuat...
+        </div>
+      }
+    >
+      <HomeContent />
+    </Suspense>
+  );
+}
