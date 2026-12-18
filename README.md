@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="./public/logo.svg" alt="Werewolf Online Logo" width="88" height="88" />
+
 # Werewolf Online
 
 **Game deduksi sosial multipemain berbasis web — ringan, real-time, tanpa install aplikasi, dan siap deploy di Vercel.**
