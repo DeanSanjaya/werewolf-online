@@ -4,6 +4,13 @@ import { useEffect, useRef, useState } from 'react';
 import { Ghost, MessageSquare, Send, Skull, X } from 'lucide-react';
 import type { ChatChannel, ClientRoomView } from '@/types/game';
 
+const QUICK_CHATS = [
+  'Aku bukan Werewolf!',
+  'Siapa yang mencurigakan?',
+  'Skip voting dulu?',
+  'Percaya aku!',
+];
+
 interface ChatPanelProps {
   state: ClientRoomView;
   onSend: (channel: ChatChannel, text: string) => Promise<void>;
@@ -18,7 +25,7 @@ export function ChatPanel({
   isMobileSheet = false,
 }: ChatPanelProps) {
   const isNight = state.phase === 'NIGHT';
-  const amWerewolf = state.me.role === 'werewolf';
+  const amWerewolf = state.me.role === 'werewolf' || state.me.role === 'alpha_wolf';
   const amAlive = state.me.alive;
   const isGameOver = state.phase === 'GAME_OVER';
   const isLobby = state.phase === 'LOBBY';
@@ -98,7 +105,7 @@ export function ChatPanel({
   return (
     <div
       className={`flex flex-col overflow-hidden border border-white/10 bg-slate-950/80 backdrop-blur-xl ${
-        isMobileSheet ? 'h-[72dvh] rounded-t-3xl' : 'h-[520px] rounded-2xl lg:h-[calc(100dvh-7.5rem)]'
+        isMobileSheet ? 'h-[72dvh] rounded-t-3xl' : 'h-130 rounded-2xl lg:h-[calc(100dvh-7.5rem)]'
       }`}
     >
       {/* Header & Tabs */}
@@ -107,7 +114,7 @@ export function ChatPanel({
           <button
             type="button"
             onClick={() => setActiveChannel('public')}
-            className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition ${
+            className={`inline-flex min-h-9.5 items-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition ${
               effectiveChannel === 'public'
                 ? 'bg-amber-500/20 text-amber-200 ring-1 ring-amber-400/40'
                 : 'text-slate-400 hover:bg-white/5 hover:text-slate-200'
@@ -121,7 +128,7 @@ export function ChatPanel({
             <button
               type="button"
               onClick={() => setActiveChannel('werewolf')}
-              className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition ${
+              className={`inline-flex min-h-9.5 items-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition ${
                 effectiveChannel === 'werewolf'
                   ? 'bg-rose-500/20 text-rose-200 ring-1 ring-rose-400/40'
                   : 'text-slate-400 hover:bg-white/5 hover:text-slate-200'
@@ -136,7 +143,7 @@ export function ChatPanel({
             <button
               type="button"
               onClick={() => setActiveChannel('dead')}
-              className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition ${
+              className={`inline-flex min-h-9.5 items-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition ${
                 effectiveChannel === 'dead'
                   ? 'bg-indigo-500/20 text-indigo-200 ring-1 ring-indigo-400/40'
                   : 'text-slate-400 hover:bg-white/5 hover:text-slate-200'
@@ -173,7 +180,7 @@ export function ChatPanel({
               return (
                 <div
                   key={msg.id}
-                  className="rounded-xl border border-white/5 bg-white/[0.04] px-3 py-2 text-center text-xs leading-relaxed text-amber-200/90"
+                  className="rounded-xl border border-white/5 bg-white/4 px-3 py-2 text-center text-xs leading-relaxed text-amber-200/90"
                 >
                   {msg.text}
                 </div>
@@ -188,7 +195,7 @@ export function ChatPanel({
                   {isMine ? 'Kamu' : msg.playerName}
                 </span>
                 <div
-                  className={`max-w-[85%] rounded-2xl px-3.5 py-2 text-sm leading-relaxed break-words ${
+                  className={`max-w-5/6 rounded-2xl px-3.5 py-2 text-sm leading-relaxed wrap-break-word ${
                     isMine
                       ? effectiveChannel === 'werewolf'
                         ? 'bg-rose-600/80 text-white'
@@ -212,6 +219,31 @@ export function ChatPanel({
         onSubmit={handleSubmit}
         className="border-t border-white/10 bg-slate-950/90 p-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))]"
       >
+        {canSendInChannel && effectiveChannel === 'public' && !isLobby && !isGameOver && (
+          <div className="mb-2 flex gap-1.5 overflow-x-auto pb-0.5">
+            {QUICK_CHATS.map((phrase) => (
+              <button
+                key={phrase}
+                type="button"
+                disabled={sending}
+                onClick={async () => {
+                  setSending(true);
+                  setError(null);
+                  try {
+                    await onSend(effectiveChannel, phrase);
+                  } catch (err) {
+                    setError(err instanceof Error ? err.message : 'Gagal mengirim pesan.');
+                  } finally {
+                    setSending(false);
+                  }
+                }}
+                className="min-h-8.5 shrink-0 rounded-full border border-white/10 bg-white/5 px-3 text-[11px] font-medium text-slate-200 transition hover:border-amber-400/40 hover:bg-amber-500/15 hover:text-amber-100 active:scale-95"
+              >
+                {phrase}
+              </button>
+            ))}
+          </div>
+        )}
         {error && <p className="mb-1.5 px-1 text-xs text-rose-400">{error}</p>}
         <div className="flex items-center gap-2">
           <input
@@ -221,7 +253,7 @@ export function ChatPanel({
             disabled={!canSendInChannel || sending}
             placeholder={placeholder}
             maxLength={300}
-            className="min-h-[44px] flex-1 rounded-xl border border-white/10 bg-white/5 px-3.5 text-base text-slate-100 placeholder:text-slate-500 focus:border-amber-400/50 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+            className="min-h-11 flex-1 rounded-xl border border-white/10 bg-white/5 px-3.5 text-base text-slate-100 placeholder:text-slate-500 focus:border-amber-400/50 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
           />
           <button
             type="submit"

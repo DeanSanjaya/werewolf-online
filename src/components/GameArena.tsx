@@ -15,17 +15,21 @@ import {
   Vote,
 } from 'lucide-react';
 import type { ClientRoomView } from '@/types/game';
+import { ALLOWED_REACTIONS } from '@/lib/avatar';
 import { ROLE_META, formatPhaseTitle } from '@/lib/role-info';
-import { RoleBadge, RoleIcon } from '@/components/RoleBadge';
+import { RoleBadge } from '@/components/RoleBadge';
+import { RoleLogo } from '@/components/RoleLogo';
+import { PlayerAvatar } from '@/components/PlayerAvatar';
 
 interface GameArenaProps {
   state: ClientRoomView;
   secondsLeft: number;
   busy: boolean;
-  onNightAction: (targetId: string) => Promise<void>;
+  onNightAction: (targetId: string, mode?: 'heal' | 'poison' | 'skip') => Promise<void>;
   onSkipDiscussion: () => Promise<void>;
   onDayVote: (targetId: string) => Promise<void>;
   onHunterShot: (targetId: string) => Promise<void>;
+  onSendReaction: (emoji: string) => Promise<void>;
 }
 
 export function GameArena({
@@ -36,12 +40,17 @@ export function GameArena({
   onSkipDiscussion,
   onDayVote,
   onHunterShot,
+  onSendReaction,
 }: GameArenaProps) {
   const [roleRevealed, setRoleRevealed] = useState(state.phase === 'ROLE_REVEAL');
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [witchMode, setWitchMode] = useState<'heal' | 'poison'>(
+    state.witchHealUsed ? 'poison' : 'heal'
+  );
 
   const isNight = state.phase === 'NIGHT';
   const myRole = state.me.role;
+  const amWolf = myRole === 'werewolf' || myRole === 'alpha_wolf';
   const roleMeta = myRole ? ROLE_META[myRole] : null;
   const amAlive = state.me.alive;
   const isMyHunterTurn =
@@ -50,9 +59,17 @@ export function GameArena({
   const canActTonight =
     isNight &&
     amAlive &&
-    (myRole === 'werewolf' ||
+    (amWolf ||
       (myRole === 'seer' && !state.hasActedTonight) ||
-      (myRole === 'doctor' && !state.hasActedTonight));
+      (myRole === 'doctor' && !state.hasActedTonight) ||
+      (myRole === 'witch' && !state.hasActedTonight));
+
+  const effectiveWitchMode: 'heal' | 'poison' =
+    witchMode === 'heal' && state.witchHealUsed
+      ? 'poison'
+      : witchMode === 'poison' && state.witchPoisonUsed
+        ? 'heal'
+        : witchMode;
 
   const canVoteToday = state.phase === 'DAY_VOTING' && amAlive;
   const myVote = state.dayVotes[state.me.id] ?? null;
@@ -75,10 +92,13 @@ export function GameArena({
       return target.id !== state.me.id;
     }
     if (canActTonight) {
-      if (myRole === 'werewolf') return target.role !== 'werewolf';
+      if (amWolf) return target.role !== 'werewolf' && target.role !== 'alpha_wolf';
       if (myRole === 'seer') return target.id !== state.me.id;
       if (myRole === 'doctor') {
         return !state.lastDoctorTarget || target.id !== state.lastDoctorTarget;
+      }
+      if (myRole === 'witch') {
+        return effectiveWitchMode === 'poison' ? target.id !== state.me.id : true;
       }
     }
     return false;
@@ -93,7 +113,7 @@ export function GameArena({
       await onDayVote(selectedId);
       setSelectedId(null);
     } else if (canActTonight) {
-      await onNightAction(selectedId);
+      await onNightAction(selectedId, myRole === 'witch' ? effectiveWitchMode : undefined);
       setSelectedId(null);
     }
   }
@@ -109,7 +129,10 @@ export function GameArena({
   return (
     <div className="space-y-4">
       {/* Phase Banner + Timer */}
-      <section className="flex items-center justify-between gap-3 rounded-3xl border border-white/10 bg-slate-900/75 px-4 py-3.5 shadow-xl backdrop-blur-xl sm:px-5">
+      <section
+        key={`${state.phase}-${state.round}`}
+        className="animate-fade-slide-up flex items-center justify-between gap-3 rounded-3xl border border-white/10 bg-slate-900/75 px-4 py-3.5 shadow-xl backdrop-blur-xl sm:px-5"
+      >
         <div className="flex items-center gap-3">
           <div
             className={`flex h-11 w-11 items-center justify-center rounded-2xl border ${
@@ -131,7 +154,7 @@ export function GameArena({
         </div>
 
         <div
-          className={`flex min-w-[74px] flex-col items-center justify-center rounded-2xl border px-3 py-1.5 font-mono text-lg font-bold ${
+          className={`flex min-w-18.5 flex-col items-center justify-center rounded-2xl border px-3 py-1.5 font-mono text-lg font-bold ${
             secondsLeft <= 10
               ? 'border-rose-400/40 bg-rose-500/15 text-rose-200'
               : 'border-white/10 bg-white/5 text-white'
@@ -146,19 +169,11 @@ export function GameArena({
         <button
           type="button"
           onClick={() => setRoleRevealed((v) => !v)}
-          className="w-full rounded-3xl border border-white/10 bg-slate-900/70 p-4 text-left backdrop-blur-xl transition hover:border-white/20 active:scale-[0.99]"
+          className="w-full rounded-3xl border border-white/10 bg-slate-900/70 p-4 text-left backdrop-blur-xl transition hover:border-white/20 active:scale-99"
         >
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-3">
-              <div
-                className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border ${
-                  roleRevealed
-                    ? roleMeta.badgeClass
-                    : 'border-white/15 bg-white/5 text-slate-400'
-                }`}
-              >
-                <RoleIcon role={roleRevealed ? myRole : null} className="h-5 w-5" />
-              </div>
+              <RoleLogo role={roleRevealed ? myRole : null} size={50} className="shadow-lg" />
               <div>
                 <p className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
                   Peran Rahasiamu {!amAlive && '• Gugur'}
@@ -173,7 +188,7 @@ export function GameArena({
             </span>
           </div>
           {roleRevealed && (
-            <div className="mt-3 rounded-2xl border border-white/5 bg-white/[0.03] p-3 text-xs leading-relaxed text-slate-300">
+            <div className="mt-3 rounded-2xl border border-white/5 bg-white/3 p-3 text-xs leading-relaxed text-slate-300">
               <span className={`font-semibold ${roleMeta.accentClass}`}>
                 {roleMeta.teamLabel}:
               </span>{' '}
@@ -244,9 +259,60 @@ export function GameArena({
         </div>
       )}
 
-      {isNight && amAlive && myRole !== 'werewolf' && myRole !== 'seer' && myRole !== 'doctor' && (
-        <div className="rounded-2xl border border-white/10 bg-white/[0.04] px-4 py-3 text-xs text-slate-300">
+      {isNight && amAlive && myRole !== 'werewolf' && myRole !== 'alpha_wolf' && myRole !== 'seer' && myRole !== 'doctor' && myRole !== 'witch' && (
+        <div className="rounded-2xl border border-white/10 bg-white/4 px-4 py-3 text-xs text-slate-300">
           Kamu sedang tertidur pulas. Tunggu hingga fajar tiba...
+        </div>
+      )}
+
+      {canVoteToday && myRole === 'mayor' && (
+        <div className="rounded-2xl border border-yellow-400/35 bg-yellow-500/10 px-4 py-2.5 text-xs font-medium text-yellow-200">
+          Sebagai Mayor, suaramu pada voting hari ini bernilai <strong>2×</strong>!
+        </div>
+      )}
+
+      {isNight && amAlive && myRole === 'witch' && !state.hasActedTonight && (
+        <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-purple-400/30 bg-purple-500/10 p-3">
+          {!state.witchHealUsed && (
+            <button
+              type="button"
+              onClick={() => {
+                setWitchMode('heal');
+                setSelectedId(null);
+              }}
+              className={`min-h-9.5 rounded-xl px-3 text-xs font-bold transition ${
+                effectiveWitchMode === 'heal'
+                  ? 'bg-emerald-500 text-slate-950'
+                  : 'border border-white/10 bg-white/5 text-slate-200 hover:bg-white/10'
+              }`}
+            >
+              Ramuan Penyelamat (1)
+            </button>
+          )}
+          {!state.witchPoisonUsed && (
+            <button
+              type="button"
+              onClick={() => {
+                setWitchMode('poison');
+                setSelectedId(null);
+              }}
+              className={`min-h-9.5 rounded-xl px-3 text-xs font-bold transition ${
+                effectiveWitchMode === 'poison'
+                  ? 'bg-purple-500 text-white'
+                  : 'border border-white/10 bg-white/5 text-slate-200 hover:bg-white/10'
+              }`}
+            >
+              Ramuan Racun (1)
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => onNightAction(state.me.id, 'skip')}
+            className="min-h-9.5 rounded-xl border border-white/15 bg-white/5 px-3 text-xs font-semibold text-slate-300 transition hover:bg-white/10"
+          >
+            Lewati Malam
+          </button>
         </div>
       )}
 
@@ -262,7 +328,7 @@ export function GameArena({
               type="button"
               disabled={busy}
               onClick={onSkipDiscussion}
-              className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition ${
+              className={`inline-flex min-h-10 items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition ${
                 hasSkippedDiscussion
                   ? 'border-amber-400/50 bg-amber-500/20 text-amber-200'
                   : 'border-white/15 bg-white/5 text-slate-200 hover:bg-white/10'
@@ -299,7 +365,7 @@ export function GameArena({
                 type="button"
                 disabled={!selectable || busy}
                 onClick={() => setSelectedId((prev) => (prev === p.id ? null : p.id))}
-                className={`relative flex min-h-[108px] flex-col justify-between rounded-2xl border p-3 text-left transition ${
+                className={`relative flex min-h-27 flex-col justify-between rounded-2xl border p-3 text-left transition ${
                   !p.alive
                     ? 'border-white/5 bg-slate-950/60 opacity-55'
                     : isSelected
@@ -311,28 +377,17 @@ export function GameArena({
                           : isMyDayVote
                             ? 'border-amber-400/60 bg-amber-500/15'
                             : selectable
-                              ? 'border-white/10 bg-white/[0.04] hover:border-amber-300/50 hover:bg-white/[0.08] active:scale-[0.98]'
-                              : 'border-white/10 bg-white/[0.03]'
+                              ? 'border-white/10 bg-white/4 hover:border-amber-300/50 hover:bg-white/8 active:scale-98'
+                              : 'border-white/10 bg-white/3'
                 } ${!selectable ? 'cursor-default' : 'cursor-pointer'}`}
               >
                 <div className="flex items-start justify-between gap-1.5">
-                  <div
-                    className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xs font-bold ${
-                      !p.alive
-                        ? 'bg-slate-800 text-slate-500'
-                        : p.isBot
-                          ? 'bg-indigo-500/25 text-indigo-200'
-                          : 'bg-amber-500/20 text-amber-200'
-                    }`}
-                  >
-                    {!p.alive ? (
-                      <Skull className="h-4 w-4" />
-                    ) : p.isBot ? (
-                      <Bot className="h-4 w-4" />
-                    ) : (
-                      p.name.slice(0, 1).toUpperCase()
-                    )}
-                  </div>
+                  <PlayerAvatar
+                    avatar={p.avatar}
+                    size={48}
+                    dead={!p.alive}
+                    reaction={state.reactions?.[p.id]?.emoji ?? null}
+                  />
 
                   {dayVoteCount > 0 && (
                     <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/25 px-2 py-0.5 text-[11px] font-bold text-amber-200">
@@ -350,16 +405,17 @@ export function GameArena({
                 </div>
 
                 <div className="mt-2 space-y-1">
-                  <p className="truncate text-sm font-semibold text-white">
-                    {p.name}
-                    {isMe && <span className="ml-1 text-[11px] text-amber-300">(Kamu)</span>}
+                  <p className="flex items-center gap-1 truncate text-sm font-semibold text-white">
+                    <span className="truncate">{p.name}</span>
+                    {isMe && <span className="shrink-0 text-[11px] text-amber-300">(Kamu)</span>}
+                    {p.isBot && <Bot className="h-3 w-3 shrink-0 text-indigo-300" />}
                   </p>
                   {!p.alive ? (
                     <p className="text-[11px] text-rose-300/80">
                       Gugur {p.role ? `• ${ROLE_META[p.role].name}` : ''}
                     </p>
-                  ) : p.role && !isMe && myRole === 'werewolf' && p.role === 'werewolf' ? (
-                    <RoleBadge role="werewolf" />
+                  ) : p.role && !isMe && amWolf && (p.role === 'werewolf' || p.role === 'alpha_wolf') ? (
+                    <RoleBadge role={p.role} />
                   ) : isDoctorBlocked ? (
                     <p className="text-[10px] text-slate-400">Dilindungi malam lalu</p>
                   ) : isMyDoctorTarget ? (
@@ -382,14 +438,18 @@ export function GameArena({
               type="button"
               disabled={!selectedId || busy}
               onClick={handleConfirmTarget}
-              className={`min-h-[48px] flex-1 rounded-2xl px-5 text-sm font-bold transition disabled:cursor-not-allowed disabled:opacity-40 ${
-                isNight && myRole === 'werewolf'
+              className={`min-h-12 flex-1 rounded-2xl px-5 text-sm font-bold transition disabled:cursor-not-allowed disabled:opacity-40 ${
+                isNight && amWolf
                   ? 'bg-rose-500 text-white hover:bg-rose-400'
                   : isNight && myRole === 'doctor'
                     ? 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
-                    : isNight && myRole === 'seer'
-                      ? 'bg-sky-500 text-slate-950 hover:bg-sky-400'
-                      : 'bg-amber-500 text-slate-950 hover:bg-amber-400'
+                    : isNight && myRole === 'witch'
+                      ? effectiveWitchMode === 'poison'
+                        ? 'bg-purple-500 text-white hover:bg-purple-400'
+                        : 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
+                      : isNight && myRole === 'seer'
+                        ? 'bg-sky-500 text-slate-950 hover:bg-sky-400'
+                        : 'bg-amber-500 text-slate-950 hover:bg-amber-400'
               }`}
             >
               {selectedId
@@ -404,7 +464,7 @@ export function GameArena({
                 type="button"
                 disabled={busy}
                 onClick={() => onDayVote('SKIP')}
-                className={`min-h-[48px] rounded-2xl border px-4 text-sm font-semibold transition ${
+                className={`min-h-12 rounded-2xl border px-4 text-sm font-semibold transition ${
                   myVote === 'SKIP'
                     ? 'border-amber-400 bg-amber-500/20 text-amber-200'
                     : 'border-white/15 bg-white/5 text-slate-200 hover:bg-white/10'
@@ -415,6 +475,23 @@ export function GameArena({
             )}
           </div>
         )}
+        {/* Quick Reaction Bar */}
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-3.5">
+          <span className="text-xs font-medium text-slate-400">Reaksi cepat:</span>
+          <div className="flex items-center gap-1.5">
+            {ALLOWED_REACTIONS.map((emoji) => (
+              <button
+                key={emoji}
+                type="button"
+                disabled={busy}
+                onClick={() => onSendReaction(emoji)}
+                className="flex h-10 w-10 items-center justify-center rounded-xl border border-white/10 bg-white/5 text-lg transition hover:scale-110 hover:bg-white/15 active:scale-95 disabled:opacity-40"
+              >
+                {emoji}
+              </button>
+            ))}
+          </div>
+        </div>
       </section>
     </div>
   );

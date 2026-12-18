@@ -3,10 +3,21 @@
 import { Suspense, useEffect, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
-import { ArrowRight, BookOpen, Moon, PlusCircle, Users, X } from 'lucide-react';
-import { loadLastSession, saveSession, type PlayerSession } from '@/lib/client-session';
+import { ArrowRight, BookOpen, PlusCircle, Shuffle, Sparkles, Users, X } from 'lucide-react';
+import {
+  loadAvatarPref,
+  loadLastSession,
+  saveAvatarPref,
+  saveSession,
+  type PlayerSession,
+} from '@/lib/client-session';
+import { DEFAULT_AVATAR, generateRandomAvatar } from '@/lib/avatar';
+import type { AvatarConfig } from '@/types/game';
 import { ROLE_META } from '@/lib/role-info';
-import { RoleIcon } from '@/components/RoleBadge';
+import { RoleLogo } from '@/components/RoleLogo';
+import { PlayerAvatar } from '@/components/PlayerAvatar';
+import { AvatarCustomizer } from '@/components/AvatarCustomizer';
+import { GameLogo } from '@/components/GameLogo';
 
 function HomeContent() {
   const router = useRouter();
@@ -19,10 +30,20 @@ function HomeContent() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showGuide, setShowGuide] = useState(false);
+  const [showAvatarModal, setShowAvatarModal] = useState(false);
+  const [avatar, setAvatar] = useState<AvatarConfig>(DEFAULT_AVATAR);
   const [lastSession, setLastSession] = useState<PlayerSession | null>(null);
 
   useEffect(() => {
     setLastSession(loadLastSession());
+    const savedAvatar = loadAvatarPref();
+    if (savedAvatar) {
+      setAvatar(savedAvatar);
+    } else {
+      const random = generateRandomAvatar();
+      setAvatar(random);
+      saveAvatarPref(random);
+    }
   }, []);
 
   useEffect(() => {
@@ -48,7 +69,7 @@ function HomeContent() {
         const res = await fetch('/api/rooms', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ name: trimmedName }),
+          body: JSON.stringify({ name: trimmedName, avatar }),
         });
         const data = (await res.json()) as {
           code?: string;
@@ -75,7 +96,7 @@ function HomeContent() {
         const res = await fetch(`/api/rooms/${normalizedCode}/join`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ name: trimmedName }),
+          body: JSON.stringify({ name: trimmedName, avatar }),
         });
         const data = (await res.json()) as {
           code?: string;
@@ -102,12 +123,12 @@ function HomeContent() {
   }
 
   return (
-    <main className="bg-night-atmosphere flex min-h-[100dvh] flex-col items-center justify-center px-4 py-10">
+    <main className="bg-night-atmosphere flex min-h-dvh flex-col items-center justify-center px-4 py-10">
       <div className="w-full max-w-md space-y-6">
         {/* Hero */}
         <header className="text-center">
-          <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-3xl border border-amber-400/30 bg-amber-500/15 shadow-lg shadow-amber-500/10">
-            <Moon className="h-8 w-8 text-amber-300" />
+          <div className="mx-auto mb-3 inline-flex items-center justify-center">
+            <GameLogo size={76} />
           </div>
           <h1 className="font-display text-4xl font-bold tracking-wide text-white sm:text-5xl">
             Werewolf
@@ -144,9 +165,9 @@ function HomeContent() {
                 setTab('create');
                 setError(null);
               }}
-              className={`flex min-h-[44px] items-center justify-center gap-2 rounded-xl text-sm font-semibold transition ${
+              className={`flex min-h-11 items-center justify-center gap-2 rounded-xl text-sm font-semibold transition ${
                 tab === 'create'
-                  ? 'bg-amber-500 text-slate-950 shadow'
+                  ? 'bg-amber-500 text-slate-950 shadow-sm'
                   : 'text-slate-400 hover:text-white'
               }`}
             >
@@ -159,9 +180,9 @@ function HomeContent() {
                 setTab('join');
                 setError(null);
               }}
-              className={`flex min-h-[44px] items-center justify-center gap-2 rounded-xl text-sm font-semibold transition ${
+              className={`flex min-h-11 items-center justify-center gap-2 rounded-xl text-sm font-semibold transition ${
                 tab === 'join'
-                  ? 'bg-amber-500 text-slate-950 shadow'
+                  ? 'bg-amber-500 text-slate-950 shadow-sm'
                   : 'text-slate-400 hover:text-white'
               }`}
             >
@@ -171,6 +192,45 @@ function HomeContent() {
           </div>
 
           <form onSubmit={handleSubmit} className="space-y-4">
+            {/* Avatar Picker Preview */}
+            <div className="flex items-center gap-4 rounded-2xl border border-white/10 bg-white/3 p-3.5">
+              <button
+                type="button"
+                onClick={() => setShowAvatarModal(true)}
+                aria-label="Kustom avatar"
+                className="shrink-0 transition hover:scale-105 active:scale-95"
+              >
+                <PlayerAvatar avatar={avatar} size={64} />
+              </button>
+              <div className="min-w-0 flex-1 space-y-1.5">
+                <p className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                  Avatarmu
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowAvatarModal(true)}
+                    className="inline-flex min-h-9.5 items-center gap-1.5 rounded-xl bg-white/10 px-3 text-xs font-semibold text-white transition hover:bg-white/15"
+                  >
+                    <Sparkles className="h-3.5 w-3.5 text-amber-300" />
+                    Ubah Avatar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = generateRandomAvatar();
+                      setAvatar(next);
+                      saveAvatarPref(next);
+                    }}
+                    className="inline-flex min-h-9.5 items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-3 text-xs font-medium text-slate-300 transition hover:bg-white/10"
+                  >
+                    <Shuffle className="h-3.5 w-3.5" />
+                    Acak
+                  </button>
+                </div>
+              </div>
+            </div>
+
             <div>
               <label
                 htmlFor="player-name"
@@ -186,7 +246,7 @@ function HomeContent() {
                 placeholder="Misal: Raka"
                 maxLength={20}
                 autoComplete="nickname"
-                className="min-h-[48px] w-full rounded-2xl border border-white/10 bg-white/5 px-4 text-base text-white placeholder:text-slate-500 focus:border-amber-400/60 focus:outline-none"
+                className="min-h-12 w-full rounded-2xl border border-white/10 bg-white/5 px-4 text-base text-white placeholder:text-slate-500 focus:border-amber-400/60 focus:outline-none"
               />
             </div>
 
@@ -206,7 +266,7 @@ function HomeContent() {
                   placeholder="Contoh: WOLF7K"
                   maxLength={6}
                   autoCapitalize="characters"
-                  className="min-h-[48px] w-full rounded-2xl border border-white/10 bg-white/5 px-4 font-mono text-base font-bold tracking-[0.2em] text-white uppercase placeholder:font-sans placeholder:font-normal placeholder:tracking-normal placeholder:text-slate-500 focus:border-amber-400/60 focus:outline-none"
+                  className="min-h-12 w-full rounded-2xl border border-white/10 bg-white/5 px-4 font-mono text-base font-bold tracking-[0.2em] text-white uppercase placeholder:font-sans placeholder:font-normal placeholder:tracking-normal placeholder:text-slate-500 focus:border-amber-400/60 focus:outline-none"
                 />
               </div>
             )}
@@ -220,7 +280,7 @@ function HomeContent() {
             <button
               type="submit"
               disabled={loading}
-              className="flex min-h-[52px] w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-amber-500 to-orange-500 px-6 text-base font-bold text-slate-950 shadow-lg shadow-amber-500/20 transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
+              className="flex min-h-13 w-full items-center justify-center gap-2 rounded-2xl bg-linear-to-r from-amber-500 to-orange-500 px-6 text-base font-bold text-slate-950 shadow-lg shadow-amber-500/20 transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {loading
                 ? 'Memproses...'
@@ -237,13 +297,26 @@ function HomeContent() {
           <button
             type="button"
             onClick={() => setShowGuide(true)}
-            className="inline-flex min-h-[44px] items-center gap-2 rounded-xl px-4 text-sm font-medium text-slate-400 transition hover:bg-white/5 hover:text-amber-200"
+            className="inline-flex min-h-11 items-center gap-2 rounded-xl px-4 text-sm font-medium text-slate-400 transition hover:bg-white/5 hover:text-amber-200"
           >
             <BookOpen className="h-4 w-4" />
             Cara Bermain & Daftar Role
           </button>
         </div>
       </div>
+
+      {/* Avatar Customizer Modal */}
+      {showAvatarModal && (
+        <AvatarCustomizer
+          initialAvatar={avatar}
+          onSave={(next) => {
+            setAvatar(next);
+            saveAvatarPref(next);
+            setShowAvatarModal(false);
+          }}
+          onClose={() => setShowAvatarModal(false)}
+        />
+      )}
 
       {/* Guide Modal */}
       {showGuide && (
@@ -267,13 +340,9 @@ function HomeContent() {
               {Object.values(ROLE_META).map((role) => (
                 <div
                   key={role.id}
-                  className="flex items-start gap-3 rounded-2xl border border-white/10 bg-white/[0.03] p-3.5"
+                  className="flex items-start gap-3.5 rounded-2xl border border-white/10 bg-white/3 p-3.5"
                 >
-                  <div
-                    className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border ${role.badgeClass}`}
-                  >
-                    <RoleIcon role={role.id} className="h-5 w-5" />
-                  </div>
+                  <RoleLogo role={role.id} size={46} className="shadow-md" />
                   <div>
                     <p className="text-sm font-bold text-white">
                       {role.name}{' '}
@@ -299,7 +368,7 @@ export default function HomePage() {
   return (
     <Suspense
       fallback={
-        <div className="bg-night-atmosphere flex min-h-[100dvh] items-center justify-center text-sm text-slate-400">
+        <div className="bg-night-atmosphere flex min-h-dvh items-center justify-center text-sm text-slate-400">
           Memuat...
         </div>
       }

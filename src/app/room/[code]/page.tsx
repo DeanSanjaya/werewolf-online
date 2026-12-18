@@ -7,12 +7,17 @@ import Pusher from 'pusher-js';
 import {
   ArrowLeft,
   Loader2,
+  LogOut,
   MessageSquare,
   Moon,
   Radio,
+  Sparkles,
   Sun,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import type {
+  AvatarConfig,
   ChatChannel,
   ClientRoomView,
   RoomActionPayload,
@@ -20,14 +25,27 @@ import type {
 } from '@/types/game';
 import {
   clearSession,
+  loadAvatarPref,
   loadSession,
+  saveAvatarPref,
   saveSession,
   type PlayerSession,
 } from '@/lib/client-session';
+import { DEFAULT_AVATAR, generateRandomAvatar } from '@/lib/avatar';
+import {
+  isSoundMuted,
+  playPhaseCue,
+  playPop,
+  playTick,
+  setSoundMuted,
+} from '@/lib/sound';
 import { LobbyView } from '@/components/LobbyView';
 import { GameArena } from '@/components/GameArena';
 import { GameOverView } from '@/components/GameOverView';
 import { ChatPanel } from '@/components/ChatPanel';
+import { PlayerAvatar } from '@/components/PlayerAvatar';
+import { AvatarCustomizer } from '@/components/AvatarCustomizer';
+import { GameLogo } from '@/components/GameLogo';
 
 const PUSHER_KEY = process.env.NEXT_PUBLIC_PUSHER_KEY?.trim() ?? '';
 const PUSHER_CLUSTER = process.env.NEXT_PUBLIC_PUSHER_CLUSTER?.trim() ?? '';
@@ -44,7 +62,10 @@ function RoomContent({
   const [session, setSession] = useState<PlayerSession | null>(null);
   const [sessionChecked, setSessionChecked] = useState(false);
   const [joinName, setJoinName] = useState('');
+  const [joinAvatar, setJoinAvatar] = useState<AvatarConfig>(DEFAULT_AVATAR);
+  const [showJoinAvatarModal, setShowJoinAvatarModal] = useState(false);
   const [joining, setJoining] = useState(false);
+  const [muted, setMuted] = useState(false);
 
   const [room, setRoom] = useState<ClientRoomView | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -52,16 +73,38 @@ function RoomContent({
   const [chatOpenMobile, setChatOpenMobile] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
   const lastSeenChatCountRef = useRef(0);
+  const prevPhaseRef = useRef<string | null>(null);
+  const lastTickRef = useRef<number | null>(null);
   const versionRef = useRef<number | null>(null);
   const serverOffsetRef = useRef(0);
   const [secondsLeft, setSecondsLeft] = useState(0);
 
-  // Load saved session from localStorage
+  // Load saved session & preferences from localStorage
   useEffect(() => {
     const saved = loadSession(code);
     setSession(saved);
+    setMuted(isSoundMuted());
+    const savedAvatar = loadAvatarPref();
+    if (savedAvatar) {
+      setJoinAvatar(savedAvatar);
+    } else {
+      setJoinAvatar(generateRandomAvatar());
+    }
     setSessionChecked(true);
   }, [code]);
+
+  // Play subtle Web Audio cues on phase transitions
+  useEffect(() => {
+    if (!room) return;
+    if (prevPhaseRef.current && prevPhaseRef.current !== room.phase) {
+      if (room.phase === 'NIGHT') playPhaseCue('night');
+      else if (room.phase === 'GAME_OVER') playPhaseCue('gameover');
+      else if (room.phase === 'DAY_ANNOUNCE' || room.phase === 'DAY_DISCUSSION' || room.phase === 'DAY_VOTING') {
+        playPhaseCue('day');
+      }
+    }
+    prevPhaseRef.current = room.phase;
+  }, [room?.phase, room]);
 
   const fetchState = useCallback(
     async (activeSession: PlayerSession, force = false) => {
@@ -176,6 +219,10 @@ function RoomContent({
       const serverNow = Date.now() + serverOffsetRef.current;
       const diffSec = Math.max(0, Math.ceil((room.phaseEndsAt! - serverNow) / 1000));
       setSecondsLeft(diffSec);
+      if (diffSec > 0 && diffSec <= 5 && lastTickRef.current !== diffSec) {
+        lastTickRef.current = diffSec;
+        playTick();
+      }
       if (diffSec === 0 && !triggeredExpiry && session) {
         triggeredExpiry = true;
         fetchState(session, false);
@@ -238,7 +285,7 @@ function RoomContent({
       const res = await fetch(`/api/rooms/${code}/join`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: trimmed }),
+        body: JSON.stringify({ name: trimmed, avatar: joinAvatar }),
       });
       const data = (await res.json()) as {
         code?: string;
@@ -272,6 +319,28 @@ function RoomContent({
     }
   }
 
+  async function handleLeaveRoom() {
+    if (!session || busy) return;
+    setBusy(true);
+    try {
+      await fetch(`/api/rooms/${code}/action`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-player-id': session.playerId,
+          'x-player-token': session.token,
+        },
+        body: JSON.stringify({ type: 'LEAVE_ROOM' }),
+      });
+    } catch {
+      // Clear local session regardless of network failure
+    } finally {
+      clearSession(code);
+      setBusy(false);
+      router.push('/');
+    }
+  }
+
   const isDayTheme =
     room?.phase === 'DAY_ANNOUNCE' ||
     room?.phase === 'DAY_DISCUSSION' ||
@@ -281,7 +350,7 @@ function RoomContent({
   // Wait for localStorage check
   if (!sessionChecked) {
     return (
-      <div className="bg-night-atmosphere flex min-h-[100dvh] items-center justify-center">
+      <div className="bg-night-atmosphere flex min-h-dvh items-center justify-center">
         <Loader2 className="h-6 w-6 animate-spin text-amber-400" />
       </div>
     );
@@ -290,26 +359,49 @@ function RoomContent({
   // No session yet — show quick join form for this room
   if (!session) {
     return (
-      <main className="bg-night-atmosphere flex min-h-[100dvh] flex-col items-center justify-center px-4 py-10">
+      <main className="bg-night-atmosphere flex min-h-dvh flex-col items-center justify-center px-4 py-10">
         <div className="w-full max-w-md rounded-3xl border border-white/10 bg-slate-900/75 p-6 shadow-2xl backdrop-blur-xl">
-          <p className="text-xs font-semibold uppercase tracking-[0.2em] text-amber-300">
-            Gabung Room
-          </p>
-          <h1 className="font-display mt-1 text-3xl font-bold tracking-[0.2em] text-white">
-            {code}
-          </h1>
-          <p className="mt-2 text-sm text-slate-400">
+          <div className="mb-3 flex items-center gap-3">
+            <GameLogo size={52} />
+            <div>
+              <p className="text-xs font-semibold uppercase tracking-[0.2em] text-amber-300">
+                Gabung Room
+              </p>
+              <h1 className="font-display text-3xl font-bold tracking-[0.2em] text-white">
+                {code}
+              </h1>
+            </div>
+          </div>
+          <p className="text-sm text-slate-400">
             Masukkan namamu untuk langsung masuk ke ruang tunggu.
           </p>
 
           <form onSubmit={handleQuickJoin} className="mt-5 space-y-4">
+            <div className="flex items-center gap-3.5 rounded-2xl border border-white/10 bg-white/3 p-3">
+              <button
+                type="button"
+                onClick={() => setShowJoinAvatarModal(true)}
+                className="shrink-0 transition hover:scale-105 active:scale-95"
+                aria-label="Ubah avatar"
+              >
+                <PlayerAvatar avatar={joinAvatar} size={56} />
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowJoinAvatarModal(true)}
+                className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-white/10 px-3.5 text-xs font-semibold text-white transition hover:bg-white/15"
+              >
+                <Sparkles className="h-3.5 w-3.5 text-amber-300" />
+                Ubah Avatar
+              </button>
+            </div>
             <input
               type="text"
               value={joinName}
               onChange={(e) => setJoinName(e.target.value)}
               placeholder="Nama pemain"
               maxLength={20}
-              className="min-h-[48px] w-full rounded-2xl border border-white/10 bg-white/5 px-4 text-base text-white placeholder:text-slate-500 focus:border-amber-400/60 focus:outline-none"
+              className="min-h-12 w-full rounded-2xl border border-white/10 bg-white/5 px-4 text-base text-white placeholder:text-slate-500 focus:border-amber-400/60 focus:outline-none"
             />
             {error && (
               <div className="rounded-xl border border-rose-400/30 bg-rose-500/15 px-3.5 py-2.5 text-xs text-rose-200">
@@ -319,19 +411,30 @@ function RoomContent({
             <button
               type="submit"
               disabled={joining}
-              className="min-h-[48px] w-full rounded-2xl bg-amber-500 text-base font-bold text-slate-950 transition hover:bg-amber-400 disabled:opacity-50"
+              className="min-h-12 w-full rounded-2xl bg-amber-500 text-base font-bold text-slate-950 transition hover:bg-amber-400 disabled:opacity-50"
             >
               {joining ? 'Masuk...' : 'Gabung Sekarang'}
             </button>
             <button
               type="button"
               onClick={() => router.push('/')}
-              className="min-h-[44px] w-full rounded-xl text-sm text-slate-400 hover:text-white"
+              className="min-h-11 w-full rounded-xl text-sm text-slate-400 hover:text-white"
             >
               Kembali ke Beranda
             </button>
           </form>
         </div>
+        {showJoinAvatarModal && (
+          <AvatarCustomizer
+            initialAvatar={joinAvatar}
+            onSave={(next) => {
+              setJoinAvatar(next);
+              saveAvatarPref(next);
+              setShowJoinAvatarModal(false);
+            }}
+            onClose={() => setShowJoinAvatarModal(false)}
+          />
+        )}
       </main>
     );
   }
@@ -339,21 +442,24 @@ function RoomContent({
   // Loading state while fetching room
   if (!room) {
     return (
-      <main className="bg-night-atmosphere flex min-h-[100dvh] flex-col items-center justify-center gap-4 px-4 text-center">
+      <main className="bg-night-atmosphere flex min-h-dvh flex-col items-center justify-center gap-4 px-4 text-center">
         {error ? (
           <div className="w-full max-w-sm rounded-3xl border border-white/10 bg-slate-900/80 p-6">
             <p className="text-sm font-medium text-rose-300">{error}</p>
             <Link
               href="/"
-              className="mt-4 inline-flex min-h-[44px] items-center justify-center rounded-xl bg-amber-500 px-5 text-sm font-bold text-slate-950"
+              className="mt-4 inline-flex min-h-11 items-center justify-center rounded-xl bg-amber-500 px-5 text-sm font-bold text-slate-950"
             >
               Kembali ke Beranda
             </Link>
           </div>
         ) : (
           <>
-            <Loader2 className="h-7 w-7 animate-spin text-amber-400" />
-            <p className="text-sm text-slate-400">Menghubungkan ke room {code}...</p>
+            <GameLogo size={56} className="animate-pulse" />
+            <div className="flex items-center gap-2 text-sm text-slate-400">
+              <Loader2 className="h-4 w-4 animate-spin text-amber-400" />
+              Menghubungkan ke room {code}...
+            </div>
           </>
         )}
       </main>
@@ -362,7 +468,7 @@ function RoomContent({
 
   return (
     <div
-      className={`min-h-[100dvh] transition-colors duration-700 ${
+      className={`min-h-dvh transition-colors duration-700 ${
         isDayTheme ? 'bg-day-atmosphere' : 'bg-night-atmosphere'
       }`}
     >
@@ -377,6 +483,7 @@ function RoomContent({
             >
               <ArrowLeft className="h-4 w-4" />
             </Link>
+            <GameLogo size={34} />
             <div className="min-w-0">
               <p className="font-display flex items-center gap-1.5 text-sm font-bold tracking-[0.18em] text-white sm:text-base">
                 {isDayTheme ? (
@@ -393,6 +500,30 @@ function RoomContent({
           </div>
 
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={handleLeaveRoom}
+              aria-label="Keluar room"
+              title="Keluar dari room"
+              className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-3 text-xs font-semibold text-slate-300 transition hover:border-rose-400/40 hover:bg-rose-500/15 hover:text-rose-200 disabled:opacity-40"
+            >
+              <LogOut className="h-4 w-4" />
+              <span className="hidden sm:inline">Keluar</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const next = !muted;
+                setMuted(next);
+                setSoundMuted(next);
+                if (!next) playPop();
+              }}
+              aria-label={muted ? 'Nyalakan suara' : 'Bisukan suara'}
+              className="flex h-10 w-10 items-center justify-center rounded-xl border border-white/10 bg-white/5 text-slate-300 transition hover:bg-white/10 hover:text-white"
+            >
+              {muted ? <VolumeX className="h-4 w-4 text-slate-500" /> : <Volume2 className="h-4 w-4 text-amber-300" />}
+            </button>
             <span
               className="hidden items-center gap-1.5 rounded-full border border-white/10 bg-white/5 px-2.5 py-1 text-[11px] font-medium text-slate-300 sm:inline-flex"
               title={`Storage: ${room.storageMode} | Sync: ${room.realtimeMode}`}
@@ -429,6 +560,15 @@ function RoomContent({
                 onUpdateSettings={(settings: Partial<RoomSettings>) =>
                   dispatchAction({ type: 'UPDATE_SETTINGS', settings })
                 }
+                onUpdateAvatar={async (avatar: AvatarConfig) => {
+                  saveAvatarPref(avatar);
+                  await dispatchAction({ type: 'UPDATE_AVATAR', avatar });
+                  playPop();
+                }}
+                onSendReaction={async (emoji: string) => {
+                  playPop();
+                  await dispatchAction({ type: 'SEND_REACTION', emoji });
+                }}
                 onStartGame={() => dispatchAction({ type: 'START_GAME' })}
               />
             ) : room.phase === 'GAME_OVER' ? (
@@ -442,8 +582,8 @@ function RoomContent({
                 state={room}
                 secondsLeft={secondsLeft}
                 busy={busy}
-                onNightAction={(targetId) =>
-                  dispatchAction({ type: 'NIGHT_ACTION', targetId })
+                onNightAction={(targetId, mode) =>
+                  dispatchAction({ type: 'NIGHT_ACTION', targetId, mode })
                 }
                 onSkipDiscussion={() => dispatchAction({ type: 'SKIP_DISCUSSION' })}
                 onDayVote={(targetId) =>
@@ -452,6 +592,10 @@ function RoomContent({
                 onHunterShot={(targetId) =>
                   dispatchAction({ type: 'HUNTER_SHOT', targetId })
                 }
+                onSendReaction={async (emoji: string) => {
+                  playPop();
+                  await dispatchAction({ type: 'SEND_REACTION', emoji });
+                }}
               />
             )}
           </div>
@@ -472,12 +616,12 @@ function RoomContent({
       <button
         type="button"
         onClick={() => setChatOpenMobile(true)}
-        className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] right-4 z-40 inline-flex min-h-[52px] items-center gap-2 rounded-full bg-amber-500 px-5 text-sm font-bold text-slate-950 shadow-xl shadow-black/40 transition active:scale-95 lg:hidden"
+        className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] right-4 z-40 inline-flex min-h-13 items-center gap-2 rounded-full bg-amber-500 px-5 text-sm font-bold text-slate-950 shadow-xl shadow-black/40 transition active:scale-95 lg:hidden"
       >
         <MessageSquare className="h-5 w-5" />
         Chat
         {unreadCount > 0 && (
-          <span className="flex h-5 min-w-[20px] items-center justify-center rounded-full bg-slate-950 px-1.5 text-[11px] font-bold text-amber-300">
+          <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-slate-950 px-1.5 text-[11px] font-bold text-amber-300">
             {unreadCount > 9 ? '9+' : unreadCount}
           </span>
         )}
@@ -515,7 +659,7 @@ export default function RoomPage({
   return (
     <Suspense
       fallback={
-        <div className="bg-night-atmosphere flex min-h-[100dvh] items-center justify-center">
+        <div className="bg-night-atmosphere flex min-h-dvh items-center justify-center">
           <Loader2 className="h-6 w-6 animate-spin text-amber-400" />
         </div>
       }
