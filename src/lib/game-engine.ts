@@ -1,5 +1,6 @@
 import { randomBytes, randomInt } from 'crypto';
 import type {
+  AvatarConfig,
   ChatChannel,
   ChatMessage,
   ClientRoomView,
@@ -7,6 +8,7 @@ import type {
   GamePhase,
   NightActions,
   Player,
+  PlayerReaction,
   PublicPlayerView,
   Role,
   RoomSettings,
@@ -14,10 +16,16 @@ import type {
   Team,
 } from '@/types/game';
 import {
+  ALLOWED_REACTIONS,
+  generateRandomAvatar,
+  sanitizeAvatarConfig,
+} from '@/lib/avatar';
+import {
   generateBotName,
   pickBotDayVote,
   pickBotHunterShot,
   pickBotNightTarget,
+  pickBotWitchAction,
 } from '@/lib/bot-ai';
 import { getStorageMode } from '@/lib/store';
 import { isPusherServerEnabled } from '@/lib/realtime';
@@ -30,17 +38,29 @@ const MAX_LOG_ENTRIES = 60;
 
 export const ROLE_LABELS: Record<Role, string> = {
   werewolf: 'Werewolf',
+  alpha_wolf: 'Alpha Wolf',
   villager: 'Villager',
   seer: 'Seer',
   doctor: 'Doctor',
+  witch: 'Witch',
   hunter: 'Hunter',
+  mayor: 'Mayor',
+  jester: 'Jester',
 };
+
+export function isWerewolfRole(role: Role | null | undefined): boolean {
+  return role === 'werewolf' || role === 'alpha_wolf';
+}
 
 export const DEFAULT_SETTINGS: RoomSettings = {
   werewolfCount: 0, // auto-balance
+  enableAlphaWolf: false,
   enableSeer: true,
   enableDoctor: true,
+  enableWitch: false,
   enableHunter: true,
+  enableMayor: false,
+  enableJester: false,
   nightDurationSec: 45,
   discussionDurationSec: 90,
   votingDurationSec: 45,
@@ -71,6 +91,9 @@ function createEmptyNightActions(): NightActions {
     seerResult: null,
     seerActed: false,
     doctorActed: false,
+    witchAction: null,
+    witchTarget: null,
+    witchActed: false,
   };
 }
 
@@ -131,24 +154,33 @@ export function getAutoWerewolfCount(playerCount: number): number {
 
 export function checkWinCondition(room: RoomState): Team | null {
   const alive = room.players.filter((p) => p.alive);
-  const aliveWolves = alive.filter((p) => p.role === 'werewolf').length;
-  const aliveVillage = alive.length - aliveWolves;
+  const aliveWolves = alive.filter((p) => isWerewolfRole(p.role)).length;
+  const aliveNonWolves = alive.length - aliveWolves;
 
   if (aliveWolves === 0) return 'village';
-  if (aliveWolves >= aliveVillage) return 'werewolf';
+  if (aliveWolves >= aliveNonWolves) return 'werewolf';
   return null;
 }
 
-function enterGameOver(room: RoomState, winner: Team, now: number): void {
+function enterGameOver(
+  room: RoomState,
+  winner: Team,
+  now: number,
+  winnerPlayerId: string | null = null
+): void {
   room.phase = 'GAME_OVER';
   room.winner = winner;
+  room.winnerPlayerId = winnerPlayerId;
   room.phaseEndsAt = null;
   room.pendingHunterId = null;
   room.hunterNextPhase = null;
+  const jesterWinner = winnerPlayerId ? getPlayerById(room, winnerPlayerId) : null;
   const msg =
-    winner === 'village'
-      ? 'Semua Werewolf telah tereliminasi! Kubu Warga MENANG!'
-      : 'Werewolf berhasil menguasai desa! Kubu Werewolf MENANG!';
+    winner === 'jester'
+      ? `${jesterWinner?.name ?? 'Jester'} berhasil menipu seluruh desa! JESTER MENANG SENDIRIAN!`
+      : winner === 'village'
+        ? 'Semua Werewolf telah tereliminasi! Kubu Warga MENANG!'
+        : 'Werewolf berhasil menguasai desa! Kubu Werewolf MENANG!';
   addSystemChat(room, 'public', msg, now);
   addLog(room, 'GAME_OVER', msg, now);
   touch(room, now);
@@ -171,7 +203,8 @@ export function sanitizeName(raw: string): string {
 export function createRoom(
   hostNameRaw: string,
   now = Date.now(),
-  customCode?: string
+  customCode?: string,
+  avatar?: Partial<AvatarConfig>
 ): { room: RoomState; playerId: string; token: string } {
   const hostName = sanitizeName(hostNameRaw);
   if (hostName.length < 1) {
@@ -181,6 +214,7 @@ export function createRoom(
   const code = (customCode ?? generateRoomCode()).toUpperCase();
   const hostId = generateId('p');
   const token = generateToken();
+  const hostAvatar = avatar ? sanitizeAvatarConfig(avatar) : generateRandomAvatar();
 
   const room: RoomState = {
     code,
@@ -199,12 +233,15 @@ export function createRoom(
         isBot: false,
         alive: true,
         role: null,
+        avatar: hostAvatar,
         joinedAt: now,
       },
     ],
     playerTokens: { [hostId]: token },
     nightActions: createEmptyNightActions(),
     lastDoctorTarget: null,
+    witchHealUsed: false,
+    witchPoisonUsed: false,
     lastNightSummary: null,
     dayVotes: {},
     discussionSkipVotes: [],
@@ -212,8 +249,10 @@ export function createRoom(
     pendingHunterId: null,
     hunterNextPhase: null,
     winner: null,
+    winnerPlayerId: null,
     chat: [],
     logs: [],
+    reactions: {},
   };
 
   addSystemChat(room, 'public', `${hostName} membuat room ${code}.`, now);
@@ -233,7 +272,8 @@ export function verifyPlayerToken(
 export function joinRoom(
   room: RoomState,
   nameRaw: string,
-  now = Date.now()
+  now = Date.now(),
+  avatar?: Partial<AvatarConfig>
 ): { playerId: string; token: string } {
   if (room.phase !== 'LOBBY') {
     throw new Error('Permainan sudah dimulai. Tidak bisa bergabung sekarang.');
@@ -256,6 +296,7 @@ export function joinRoom(
 
   const playerId = generateId('p');
   const token = generateToken();
+  const playerAvatar = avatar ? sanitizeAvatarConfig(avatar) : generateRandomAvatar();
 
   room.players.push({
     id: playerId,
@@ -264,6 +305,7 @@ export function joinRoom(
     isBot: false,
     alive: true,
     role: null,
+    avatar: playerAvatar,
     joinedAt: now,
   });
   room.playerTokens[playerId] = token;
@@ -293,10 +335,52 @@ export function addBot(room: RoomState, requesterId: string, now = Date.now()): 
     isBot: true,
     alive: true,
     role: null,
+    avatar: generateRandomAvatar(),
     joinedAt: now,
   });
 
   addSystemChat(room, 'public', `${name} ditambahkan ke room.`, now);
+  touch(room, now);
+}
+
+export function updatePlayerAvatar(
+  room: RoomState,
+  playerId: string,
+  avatar: Partial<AvatarConfig>,
+  now = Date.now()
+): void {
+  if (room.phase !== 'LOBBY') {
+    throw new Error('Avatar hanya bisa diubah saat di Lobby.');
+  }
+  const player = getPlayerById(room, playerId);
+  if (!player) {
+    throw new Error('Pemain tidak ditemukan.');
+  }
+  player.avatar = sanitizeAvatarConfig(avatar);
+  touch(room, now);
+}
+
+export function sendReaction(
+  room: RoomState,
+  playerId: string,
+  emoji: string,
+  now = Date.now()
+): void {
+  const player = getPlayerById(room, playerId);
+  if (!player) {
+    throw new Error('Pemain tidak ditemukan.');
+  }
+  if (!(ALLOWED_REACTIONS as readonly string[]).includes(emoji)) {
+    throw new Error('Reaksi tidak valid.');
+  }
+  if (!room.reactions) {
+    room.reactions = {};
+  }
+  room.reactions[playerId] = {
+    emoji,
+    timestamp: now,
+    expiresAt: now + 4500,
+  };
   touch(room, now);
 }
 
@@ -327,6 +411,64 @@ export function removePlayer(
   touch(room, now);
 }
 
+/**
+ * Cleanly removes a player from the room and migrates Host automatically
+ * to the earliest remaining human player if the Host left.
+ * Returns { roomEmpty: true } when no human players remain.
+ */
+export function leaveRoom(
+  room: RoomState,
+  playerId: string,
+  now = Date.now()
+): { roomEmpty: boolean } {
+  const leaving = getPlayerById(room, playerId);
+  if (!leaving) {
+    throw new Error('Pemain tidak ditemukan.');
+  }
+
+  const wasHost = leaving.isHost;
+  delete room.playerTokens[playerId];
+  if (room.reactions) {
+    delete room.reactions[playerId];
+  }
+
+  if (room.phase === 'LOBBY' || room.phase === 'GAME_OVER') {
+    room.players = room.players.filter((p) => p.id !== playerId);
+    addSystemChat(room, 'public', `${leaving.name} meninggalkan room.`, now);
+  } else {
+    if (leaving.alive) {
+      leaving.alive = false;
+      leaving.eliminatedAt = now;
+    }
+    addSystemChat(room, 'public', `${leaving.name} keluar dari permainan.`, now);
+    if (room.pendingHunterId === playerId) {
+      room.pendingHunterId = null;
+    }
+    const winner = checkWinCondition(room);
+    if (winner) {
+      enterGameOver(room, winner, now);
+    }
+  }
+
+  const remainingHumans = room.players.filter((p) => !p.isBot && Boolean(room.playerTokens[p.id]));
+  if (remainingHumans.length === 0) {
+    return { roomEmpty: true };
+  }
+
+  if (wasHost) {
+    const nextHost = [...remainingHumans].sort((a, b) => a.joinedAt - b.joinedAt)[0];
+    if (nextHost) {
+      room.players.forEach((p) => {
+        p.isHost = p.id === nextHost.id;
+      });
+      addSystemChat(room, 'public', `${nextHost.name} kini menjadi Host room.`, now);
+    }
+  }
+
+  touch(room, now);
+  return { roomEmpty: false };
+}
+
 export function updateSettings(
   room: RoomState,
   requesterId: string,
@@ -344,9 +486,13 @@ export function updateSettings(
   if (typeof partial.werewolfCount === 'number') {
     next.werewolfCount = Math.max(0, Math.min(4, Math.floor(partial.werewolfCount)));
   }
+  if (typeof partial.enableAlphaWolf === 'boolean') next.enableAlphaWolf = partial.enableAlphaWolf;
   if (typeof partial.enableSeer === 'boolean') next.enableSeer = partial.enableSeer;
   if (typeof partial.enableDoctor === 'boolean') next.enableDoctor = partial.enableDoctor;
+  if (typeof partial.enableWitch === 'boolean') next.enableWitch = partial.enableWitch;
   if (typeof partial.enableHunter === 'boolean') next.enableHunter = partial.enableHunter;
+  if (typeof partial.enableMayor === 'boolean') next.enableMayor = partial.enableMayor;
+  if (typeof partial.enableJester === 'boolean') next.enableJester = partial.enableJester;
   if (typeof partial.nightDurationSec === 'number') {
     next.nightDurationSec = Math.max(15, Math.min(180, Math.floor(partial.nightDurationSec)));
   }
@@ -377,11 +523,28 @@ function assignRoles(room: RoomState): void {
   const wolfCount = Math.min(requestedWolves, maxAllowedWolves);
 
   const deck: Role[] = [];
-  for (let i = 0; i < wolfCount; i++) deck.push('werewolf');
+  if (room.settings.enableAlphaWolf && wolfCount >= 1) {
+    deck.push('alpha_wolf');
+    for (let i = 1; i < wolfCount; i++) deck.push('werewolf');
+  } else {
+    for (let i = 0; i < wolfCount; i++) deck.push('werewolf');
+  }
 
-  if (room.settings.enableSeer && deck.length < count) deck.push('seer');
-  if (room.settings.enableDoctor && deck.length < count) deck.push('doctor');
-  if (room.settings.enableHunter && deck.length < count) deck.push('hunter');
+  const optionalSpecials: Role[] = [];
+  if (room.settings.enableSeer) optionalSpecials.push('seer');
+  if (room.settings.enableDoctor) optionalSpecials.push('doctor');
+  if (room.settings.enableWitch) optionalSpecials.push('witch');
+  if (room.settings.enableHunter) optionalSpecials.push('hunter');
+  if (room.settings.enableMayor) optionalSpecials.push('mayor');
+  if (room.settings.enableJester) optionalSpecials.push('jester');
+
+  const remainingSlots = Math.max(0, count - deck.length);
+  const pickedSpecials =
+    optionalSpecials.length > remainingSlots
+      ? shuffle(optionalSpecials).slice(0, remainingSlots)
+      : optionalSpecials;
+
+  deck.push(...pickedSpecials);
 
   while (deck.length < count) deck.push('villager');
 
@@ -415,6 +578,8 @@ export function startGame(
   room.phaseEndsAt = now + 8_000;
   room.nightActions = createEmptyNightActions();
   room.lastDoctorTarget = null;
+  room.witchHealUsed = false;
+  room.witchPoisonUsed = false;
   room.lastNightSummary = null;
   room.dayVotes = {};
   room.discussionSkipVotes = [];
@@ -422,6 +587,7 @@ export function startGame(
   room.pendingHunterId = null;
   room.hunterNextPhase = null;
   room.winner = null;
+  room.winnerPlayerId = null;
   room.logs = [];
 
   addSystemChat(
@@ -436,23 +602,26 @@ export function startGame(
 
 function areAllNightActionsComplete(room: RoomState): boolean {
   const alive = room.players.filter((p) => p.alive);
-  const aliveWolves = alive.filter((p) => p.role === 'werewolf');
+  const aliveWolves = alive.filter((p) => isWerewolfRole(p.role));
   const aliveSeer = alive.find((p) => p.role === 'seer');
   const aliveDoctor = alive.find((p) => p.role === 'doctor');
+  const aliveWitch = alive.find((p) => p.role === 'witch');
+  const witchHasPotion = !room.witchHealUsed || !room.witchPoisonUsed;
 
   const wolvesDone = aliveWolves.every((w) =>
     Boolean(room.nightActions.werewolfVotes[w.id])
   );
   const seerDone = !aliveSeer || room.nightActions.seerActed;
   const doctorDone = !aliveDoctor || room.nightActions.doctorActed;
+  const witchDone = !aliveWitch || !witchHasPotion || room.nightActions.witchActed;
 
-  return wolvesDone && seerDone && doctorDone;
+  return wolvesDone && seerDone && doctorDone && witchDone;
 }
 
 function applyBotNightActions(room: RoomState): void {
   const aliveBots = room.players.filter((p) => p.alive && p.isBot);
   for (const bot of aliveBots) {
-    if (bot.role === 'werewolf' && !room.nightActions.werewolfVotes[bot.id]) {
+    if (isWerewolfRole(bot.role) && !room.nightActions.werewolfVotes[bot.id]) {
       const target = pickBotNightTarget(room, bot);
       if (target) room.nightActions.werewolfVotes[bot.id] = target;
     } else if (bot.role === 'seer' && !room.nightActions.seerActed) {
@@ -467,6 +636,15 @@ function applyBotNightActions(room: RoomState): void {
         room.nightActions.doctorTarget = target;
         room.nightActions.doctorActed = true;
       }
+    } else if (
+      bot.role === 'witch' &&
+      !room.nightActions.witchActed &&
+      (!room.witchHealUsed || !room.witchPoisonUsed)
+    ) {
+      const choice = pickBotWitchAction(room, bot);
+      room.nightActions.witchAction = choice.mode;
+      room.nightActions.witchTarget = choice.mode === 'skip' ? null : choice.targetId;
+      room.nightActions.witchActed = true;
     }
   }
 }
@@ -501,7 +679,8 @@ export function submitNightAction(
   room: RoomState,
   playerId: string,
   targetId: string,
-  now = Date.now()
+  now = Date.now(),
+  mode?: 'heal' | 'poison' | 'skip'
 ): void {
   if (room.phase !== 'NIGHT') {
     throw new Error('Aksi malam hanya bisa dilakukan saat fase Malam.');
@@ -512,13 +691,55 @@ export function submitNightAction(
     throw new Error('Hanya pemain yang masih hidup yang bisa beraksi.');
   }
 
+  if (player.role === 'witch') {
+    if (room.nightActions.witchActed) {
+      throw new Error('Witch sudah bertindak malam ini.');
+    }
+    const witchMode = mode ?? 'skip';
+    if (witchMode === 'skip') {
+      room.nightActions.witchAction = 'skip';
+      room.nightActions.witchTarget = null;
+      room.nightActions.witchActed = true;
+    } else if (witchMode === 'heal') {
+      if (room.witchHealUsed) {
+        throw new Error('Ramuan Penyelamat sudah digunakan.');
+      }
+      const target = getPlayerById(room, targetId);
+      if (!target || !target.alive) {
+        throw new Error('Target tidak valid atau sudah tereliminasi.');
+      }
+      room.nightActions.witchAction = 'heal';
+      room.nightActions.witchTarget = target.id;
+      room.nightActions.witchActed = true;
+    } else if (witchMode === 'poison') {
+      if (room.witchPoisonUsed) {
+        throw new Error('Ramuan Racun sudah digunakan.');
+      }
+      const target = getPlayerById(room, targetId);
+      if (!target || !target.alive) {
+        throw new Error('Target tidak valid atau sudah tereliminasi.');
+      }
+      if (target.id === player.id) {
+        throw new Error('Tidak bisa meracuni diri sendiri.');
+      }
+      room.nightActions.witchAction = 'poison';
+      room.nightActions.witchTarget = target.id;
+      room.nightActions.witchActed = true;
+    }
+    touch(room, now);
+    if (areAllNightActionsComplete(room)) {
+      resolveNight(room, now);
+    }
+    return;
+  }
+
   const target = getPlayerById(room, targetId);
   if (!target || !target.alive) {
     throw new Error('Target tidak valid atau sudah tereliminasi.');
   }
 
-  if (player.role === 'werewolf') {
-    if (target.role === 'werewolf') {
+  if (isWerewolfRole(player.role)) {
+    if (isWerewolfRole(target.role)) {
       throw new Error('Tidak bisa memilih sesama Werewolf.');
     }
     room.nightActions.werewolfVotes[player.id] = target.id;
@@ -531,6 +752,7 @@ export function submitNightAction(
     }
     room.nightActions.seerTarget = target.id;
     room.nightActions.seerActed = true;
+    // Alpha Wolf is immune to Seer detection!
     room.nightActions.seerResult = {
       targetId: target.id,
       targetName: target.name,
@@ -557,13 +779,15 @@ export function submitNightAction(
 }
 
 export function resolveNight(room: RoomState, now = Date.now()): void {
-  const votes = Object.values(room.nightActions.werewolfVotes);
+  const voteEntries = Object.entries(room.nightActions.werewolfVotes);
   let targetId: string | null = null;
 
-  if (votes.length > 0) {
+  if (voteEntries.length > 0) {
     const counts = new Map<string, number>();
-    for (const v of votes) {
-      counts.set(v, (counts.get(v) ?? 0) + 1);
+    for (const [voterId, vTarget] of voteEntries) {
+      const voter = getPlayerById(room, voterId);
+      const weight = voter?.role === 'alpha_wolf' ? 2 : 1;
+      counts.set(vTarget, (counts.get(vTarget) ?? 0) + weight);
     }
     let maxVotes = 0;
     const leaders: string[] = [];
@@ -582,33 +806,71 @@ export function resolveNight(room: RoomState, now = Date.now()): void {
   const doctorTarget = room.nightActions.doctorTarget;
   room.lastDoctorTarget = doctorTarget;
 
+  const witchAction = room.nightActions.witchAction;
+  const witchTarget = room.nightActions.witchTarget;
+  let witchHealedTarget: string | null = null;
+  if (witchAction === 'heal' && witchTarget && !room.witchHealUsed) {
+    witchHealedTarget = witchTarget;
+    room.witchHealUsed = true;
+  }
+
   let killedId: string | null = null;
   let saved = false;
-  let message = 'Malam berlalu dengan tenang. Tidak ada korban jiwa.';
+  const events: string[] = [];
 
   if (targetId) {
     const victim = getPlayerById(room, targetId);
     if (victim && victim.alive) {
-      if (doctorTarget === victim.id) {
+      if (doctorTarget === victim.id || witchHealedTarget === victim.id) {
         saved = true;
-        message = 'Werewolf menyerang seseorang, tetapi Doctor berhasil menyelamatkannya!';
+        events.push(
+          witchHealedTarget === victim.id
+            ? 'Werewolf menyerang seseorang, tetapi ramuan Witch berhasil menyelamatkannya!'
+            : 'Werewolf menyerang seseorang, tetapi Doctor berhasil menyelamatkannya!'
+        );
       } else {
         victim.alive = false;
         victim.eliminatedAt = now;
         victim.eliminatedBy = 'werewolf';
         killedId = victim.id;
-        message = `${victim.name} ditemukan tewas diterkam Werewolf tadi malam!`;
+        events.push(`${victim.name} ditemukan tewas diterkam Werewolf tadi malam!`);
       }
     }
   }
 
-  room.lastNightSummary = { killedId, saved, message };
+  let poisonedId: string | null = null;
+  if (witchAction === 'poison' && witchTarget && !room.witchPoisonUsed) {
+    room.witchPoisonUsed = true;
+    const poisonVictim = getPlayerById(room, witchTarget);
+    if (poisonVictim && poisonVictim.alive) {
+      poisonVictim.alive = false;
+      poisonVictim.eliminatedAt = now;
+      poisonVictim.eliminatedBy = 'witch';
+      poisonedId = poisonVictim.id;
+      events.push(`${poisonVictim.name} ditemukan tewas diracuni Witch tadi malam!`);
+    }
+  }
+
+  const message =
+    events.length > 0
+      ? events.join(' ')
+      : 'Malam berlalu dengan tenang. Tidak ada korban jiwa.';
+
+  room.lastNightSummary = { killedId: killedId ?? poisonedId, saved, message };
   addSystemChat(room, 'public', message, now);
   addLog(room, 'DAY_ANNOUNCE', message, now);
 
   const killedPlayer = killedId ? getPlayerById(room, killedId) : null;
-  if (killedPlayer && killedPlayer.role === 'hunter') {
-    room.pendingHunterId = killedPlayer.id;
+  const poisonedPlayer = poisonedId ? getPlayerById(room, poisonedId) : null;
+  const deadHunter =
+    killedPlayer?.role === 'hunter'
+      ? killedPlayer
+      : poisonedPlayer?.role === 'hunter'
+        ? poisonedPlayer
+        : null;
+
+  if (deadHunter) {
+    room.pendingHunterId = deadHunter.id;
     room.hunterNextPhase = 'DAY_DISCUSSION';
   } else {
     room.pendingHunterId = null;
@@ -706,8 +968,11 @@ export function submitDayVote(
 
 export function resolveDayVoting(room: RoomState, now = Date.now()): void {
   const counts = new Map<string, number>();
-  for (const target of Object.values(room.dayVotes)) {
-    counts.set(target, (counts.get(target) ?? 0) + 1);
+  for (const [voterId, target] of Object.entries(room.dayVotes)) {
+    const voter = getPlayerById(room, voterId);
+    // Mayor's vote counts double (2x)
+    const weight = voter?.role === 'mayor' ? 2 : 1;
+    counts.set(target, (counts.get(target) ?? 0) + weight);
   }
 
   let maxVotes = 0;
@@ -748,6 +1013,10 @@ export function resolveDayVoting(room: RoomState, now = Date.now()): void {
   addLog(room, 'DAY_RESULT', message, now);
 
   const victim = eliminatedId ? getPlayerById(room, eliminatedId) : null;
+  if (victim && victim.role === 'jester') {
+    enterGameOver(room, 'jester', now, victim.id);
+    return;
+  }
   if (victim && victim.role === 'hunter') {
     room.pendingHunterId = victim.id;
     room.hunterNextPhase = 'NIGHT';
@@ -835,7 +1104,7 @@ export function sendChatMessage(
   if (!text) throw new Error('Pesan tidak boleh kosong.');
 
   if (channel === 'werewolf') {
-    if (player.role !== 'werewolf' || !player.alive || room.phase !== 'NIGHT') {
+    if (!isWerewolfRole(player.role) || !player.alive || room.phase !== 'NIGHT') {
       throw new Error('Chat Werewolf hanya untuk Werewolf yang hidup saat Malam.');
     }
   } else if (channel === 'dead') {
@@ -884,6 +1153,8 @@ export function rematchRoom(
   room.phaseEndsAt = null;
   room.nightActions = createEmptyNightActions();
   room.lastDoctorTarget = null;
+  room.witchHealUsed = false;
+  room.witchPoisonUsed = false;
   room.lastNightSummary = null;
   room.dayVotes = {};
   room.discussionSkipVotes = [];
@@ -891,7 +1162,9 @@ export function rematchRoom(
   room.pendingHunterId = null;
   room.hunterNextPhase = null;
   room.winner = null;
+  room.winnerPlayerId = null;
   room.logs = [];
+  room.reactions = {};
   room.players.forEach((p) => {
     p.alive = true;
     p.role = null;
@@ -1011,7 +1284,8 @@ export function advanceIfExpired(room: RoomState, now = Date.now()): boolean {
 
 export function sanitizeRoomForPlayer(
   room: RoomState,
-  playerId: string
+  playerId: string,
+  now = Date.now()
 ): ClientRoomView {
   const me = getPlayerById(room, playerId);
   if (!me) {
@@ -1019,15 +1293,16 @@ export function sanitizeRoomForPlayer(
   }
 
   const isGameOver = room.phase === 'GAME_OVER';
-  const amWerewolf = me.role === 'werewolf';
+  const amWerewolf = isWerewolfRole(me.role);
   const amSeer = me.role === 'seer';
   const amDoctor = me.role === 'doctor';
+  const amWitch = me.role === 'witch';
 
   const players: PublicPlayerView[] = room.players.map((p) => {
     const canSeeRole =
       isGameOver ||
       p.id === me.id ||
-      (amWerewolf && p.role === 'werewolf') ||
+      (amWerewolf && isWerewolfRole(p.role)) ||
       (p.eliminatedBy === 'vote' && !p.alive) ||
       (p.eliminatedBy === 'hunter' && !p.alive);
 
@@ -1037,10 +1312,18 @@ export function sanitizeRoomForPlayer(
       isHost: p.isHost,
       isBot: p.isBot,
       alive: p.alive,
+      avatar: sanitizeAvatarConfig(p.avatar),
       role: canSeeRole ? p.role : null,
       eliminatedBy: p.eliminatedBy,
     };
   });
+
+  const activeReactions: Record<string, PlayerReaction> = {};
+  for (const [pid, r] of Object.entries(room.reactions ?? {})) {
+    if (r && r.expiresAt > now) {
+      activeReactions[pid] = r;
+    }
+  }
 
   const chat = room.chat.filter((m) => {
     if (m.channel === 'public') return true;
@@ -1054,6 +1337,9 @@ export function sanitizeRoomForPlayer(
     if (amWerewolf) hasActedTonight = Boolean(room.nightActions.werewolfVotes[me.id]);
     else if (amSeer) hasActedTonight = room.nightActions.seerActed;
     else if (amDoctor) hasActedTonight = room.nightActions.doctorActed;
+    else if (amWitch)
+      hasActedTonight =
+        room.nightActions.witchActed || (room.witchHealUsed && room.witchPoisonUsed);
   }
 
   const showVotes =
@@ -1084,6 +1370,15 @@ export function sanitizeRoomForPlayer(
       amDoctor && room.phase === 'NIGHT' ? room.nightActions.doctorTarget : undefined,
     lastDoctorTarget: amDoctor ? room.lastDoctorTarget : undefined,
     seerResult: amSeer ? room.nightActions.seerResult : undefined,
+    witchHealUsed: amWitch ? room.witchHealUsed : undefined,
+    witchPoisonUsed: amWitch ? room.witchPoisonUsed : undefined,
+    myWitchAction:
+      amWitch && room.phase === 'NIGHT' && room.nightActions.witchAction
+        ? {
+            mode: room.nightActions.witchAction,
+            targetId: room.nightActions.witchTarget,
+          }
+        : undefined,
     hasActedTonight,
     dayVotes: showVotes ? room.dayVotes : {},
     discussionSkipVotes: room.discussionSkipVotes,
@@ -1091,8 +1386,10 @@ export function sanitizeRoomForPlayer(
     lastDaySummary: room.lastDaySummary,
     pendingHunterId: room.pendingHunterId,
     winner: room.winner,
+    winnerPlayerId: room.winnerPlayerId,
     chat,
     logs: room.logs,
+    reactions: activeReactions,
     storageMode: getStorageMode(),
     realtimeMode: isPusherServerEnabled() ? 'pusher' : 'polling',
   };

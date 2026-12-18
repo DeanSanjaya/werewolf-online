@@ -15,6 +15,10 @@ const BOT_NAMES = [
   'Maya',
 ];
 
+function isWolf(role: Player['role']): boolean {
+  return role === 'werewolf' || role === 'alpha_wolf';
+}
+
 function pickRandom<T>(items: T[]): T | null {
   if (items.length === 0) return null;
   const idx = Math.floor(Math.random() * items.length);
@@ -37,8 +41,8 @@ export function pickBotNightTarget(
   const alive = room.players.filter((p) => p.alive);
   if (!bot.role) return null;
 
-  if (bot.role === 'werewolf') {
-    const targets = alive.filter((p) => p.role !== 'werewolf');
+  if (isWolf(bot.role)) {
+    const targets = alive.filter((p) => !isWolf(p.role));
     return pickRandom(targets)?.id ?? null;
   }
 
@@ -55,6 +59,28 @@ export function pickBotNightTarget(
   return null;
 }
 
+export function pickBotWitchAction(
+  room: RoomState,
+  bot: Player
+): { mode: 'heal' | 'poison' | 'skip'; targetId: string } {
+  const alive = room.players.filter((p) => p.alive);
+  const aliveOthers = alive.filter((p) => p.id !== bot.id);
+
+  // Small chance to use poison on a random target if available
+  if (!room.witchPoisonUsed && aliveOthers.length > 0 && Math.random() < 0.25) {
+    const target = pickRandom(aliveOthers);
+    if (target) return { mode: 'poison', targetId: target.id };
+  }
+
+  // Small chance to use heal on a random alive player if available
+  if (!room.witchHealUsed && alive.length > 0 && Math.random() < 0.2) {
+    const target = pickRandom(alive);
+    if (target) return { mode: 'heal', targetId: target.id };
+  }
+
+  return { mode: 'skip', targetId: bot.id };
+}
+
 export function pickBotDayVote(room: RoomState, bot: Player): string {
   const aliveOthers = room.players.filter((p) => p.alive && p.id !== bot.id);
   if (aliveOthers.length === 0) return 'SKIP';
@@ -62,8 +88,8 @@ export function pickBotDayVote(room: RoomState, bot: Player): string {
   // Bots skip ~20% of the time for natural pacing
   if (Math.random() < 0.2) return 'SKIP';
 
-  if (bot.role === 'werewolf') {
-    const nonWolves = aliveOthers.filter((p) => p.role !== 'werewolf');
+  if (isWolf(bot.role)) {
+    const nonWolves = aliveOthers.filter((p) => !isWolf(p.role));
     return pickRandom(nonWolves)?.id ?? 'SKIP';
   }
 

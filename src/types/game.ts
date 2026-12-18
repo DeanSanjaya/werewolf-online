@@ -1,6 +1,15 @@
-export type Role = 'werewolf' | 'villager' | 'seer' | 'doctor' | 'hunter';
+export type Role =
+  | 'werewolf'
+  | 'alpha_wolf'
+  | 'villager'
+  | 'seer'
+  | 'doctor'
+  | 'hunter'
+  | 'witch'
+  | 'mayor'
+  | 'jester';
 
-export type Team = 'werewolf' | 'village';
+export type Team = 'werewolf' | 'village' | 'jester';
 
 export type GamePhase =
   | 'LOBBY'
@@ -15,6 +24,66 @@ export type GamePhase =
 
 export type ChatChannel = 'public' | 'werewolf' | 'dead';
 
+export type AvatarGender = 'male' | 'female';
+export type AvatarEyeStyle = 'normal' | 'happy' | 'sharp' | 'sleepy' | 'wink' | 'wide';
+export type AvatarNoseStyle = 'small' | 'round' | 'pointed' | 'button' | 'line';
+export type AvatarMouthStyle = 'smile' | 'smirk' | 'open' | 'serious' | 'fangs' | 'cat';
+export type AvatarHairStyle =
+  | 'short'
+  | 'spiky'
+  | 'undercut'
+  | 'messy'
+  | 'curtain'
+  | 'curly'
+  | 'mohawk'
+  | 'bald'
+  | 'long'
+  | 'wavy'
+  | 'ponytail'
+  | 'twintails'
+  | 'bob'
+  | 'bun_double'
+  | 'hime'
+  | 'hijab';
+export type AvatarAccessory =
+  | 'none'
+  | 'strawhat'
+  | 'konoha'
+  | 'gojo_blindfold'
+  | 'tanjiro_earrings'
+  | 'scouter'
+  | 'kitsune_mask'
+  | 'cat_ears'
+  | 'halo'
+  | 'glasses'
+  | 'sunglasses'
+  | 'scar'
+  | 'eyepatch'
+  | 'bandaid'
+  | 'blush'
+  | 'goatee'
+  | 'earrings'
+  | 'hair_ribbon'
+  | 'flower_pin';
+
+export interface AvatarConfig {
+  gender: AvatarGender;
+  skinColor: string;
+  bgColor: string;
+  eyeStyle: AvatarEyeStyle;
+  noseStyle: AvatarNoseStyle;
+  mouthStyle: AvatarMouthStyle;
+  hairStyle: AvatarHairStyle;
+  hairColor: string;
+  accessory: AvatarAccessory;
+}
+
+export interface PlayerReaction {
+  emoji: string;
+  timestamp: number;
+  expiresAt: number;
+}
+
 export interface Player {
   id: string;
   name: string;
@@ -22,17 +91,22 @@ export interface Player {
   isBot: boolean;
   alive: boolean;
   role: Role | null;
+  avatar: AvatarConfig;
   joinedAt: number;
   eliminatedAt?: number;
-  eliminatedBy?: 'werewolf' | 'vote' | 'hunter';
+  eliminatedBy?: 'werewolf' | 'vote' | 'hunter' | 'witch';
 }
 
 export interface RoomSettings {
   /** 0 = auto-balance based on player count */
   werewolfCount: number;
+  enableAlphaWolf: boolean;
   enableSeer: boolean;
   enableDoctor: boolean;
+  enableWitch: boolean;
   enableHunter: boolean;
+  enableMayor: boolean;
+  enableJester: boolean;
   nightDurationSec: number;
   discussionDurationSec: number;
   votingDurationSec: number;
@@ -51,6 +125,10 @@ export interface NightActions {
   seerActed: boolean;
   /** set to true if doctor already acted this night */
   doctorActed: boolean;
+  /** witch action for this night */
+  witchAction: 'heal' | 'poison' | 'skip' | null;
+  witchTarget: string | null;
+  witchActed: boolean;
 }
 
 export interface ChatMessage {
@@ -86,6 +164,9 @@ export interface RoomState {
   nightActions: NightActions;
   /** Prevents doctor from protecting same target 2 nights in a row */
   lastDoctorTarget: string | null;
+  /** Witch single-use potions across the entire match */
+  witchHealUsed: boolean;
+  witchPoisonUsed: boolean;
   /** Summary of last night resolution */
   lastNightSummary: {
     killedId: string | null;
@@ -107,8 +188,10 @@ export interface RoomState {
   pendingHunterId: string | null;
   hunterNextPhase: 'DAY_DISCUSSION' | 'NIGHT' | null;
   winner: Team | null;
+  winnerPlayerId: string | null;
   chat: ChatMessage[];
   logs: GameEventLog[];
+  reactions: Record<string, PlayerReaction>;
 }
 
 export interface PublicPlayerView {
@@ -117,9 +200,10 @@ export interface PublicPlayerView {
   isHost: boolean;
   isBot: boolean;
   alive: boolean;
+  avatar: AvatarConfig;
   /** Only revealed for self, fellow werewolves (if viewer is werewolf), dead players (if configured), or GAME_OVER */
   role: Role | null;
-  eliminatedBy?: 'werewolf' | 'vote' | 'hunter';
+  eliminatedBy?: 'werewolf' | 'vote' | 'hunter' | 'witch';
 }
 
 export interface ClientRoomView {
@@ -145,6 +229,10 @@ export interface ClientRoomView {
   lastDoctorTarget?: string | null;
   /** Visible only to seer */
   seerResult?: { targetId: string; targetName: string; isWerewolf: boolean } | null;
+  /** Visible only to witch */
+  witchHealUsed?: boolean;
+  witchPoisonUsed?: boolean;
+  myWitchAction?: { mode: 'heal' | 'poison' | 'skip'; targetId: string | null } | null;
   /** Whether viewer has completed their night action */
   hasActedTonight: boolean;
   /** Day voting map (only visible during DAY_VOTING / DAY_RESULT / GAME_OVER) */
@@ -154,8 +242,10 @@ export interface ClientRoomView {
   lastDaySummary: RoomState['lastDaySummary'];
   pendingHunterId: string | null;
   winner: Team | null;
+  winnerPlayerId: string | null;
   chat: ChatMessage[];
   logs: GameEventLog[];
+  reactions: Record<string, PlayerReaction>;
   storageMode: 'redis' | 'memory';
   realtimeMode: 'pusher' | 'polling';
 }
@@ -163,11 +253,14 @@ export interface ClientRoomView {
 export type RoomActionPayload =
   | { type: 'START_GAME' }
   | { type: 'UPDATE_SETTINGS'; settings: Partial<RoomSettings> }
+  | { type: 'UPDATE_AVATAR'; avatar: AvatarConfig }
+  | { type: 'SEND_REACTION'; emoji: string }
   | { type: 'ADD_BOT' }
   | { type: 'REMOVE_PLAYER'; targetId: string }
-  | { type: 'NIGHT_ACTION'; targetId: string }
+  | { type: 'NIGHT_ACTION'; targetId: string; mode?: 'heal' | 'poison' | 'skip' }
   | { type: 'SKIP_DISCUSSION' }
   | { type: 'DAY_VOTE'; targetId: string }
   | { type: 'HUNTER_SHOT'; targetId: string }
   | { type: 'SEND_CHAT'; channel: ChatChannel; text: string }
-  | { type: 'REMATCH' };
+  | { type: 'REMATCH' }
+  | { type: 'LEAVE_ROOM' };
