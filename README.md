@@ -7,6 +7,7 @@
 **Game deduksi sosial multipemain berbasis web — ringan, real-time, tanpa install aplikasi, dan siap deploy di Vercel.**
 
 [![Live Demo](https://img.shields.io/badge/Live_Demo-werewolf--online--ten.vercel.app-F59E0B?style=for-the-badge&logo=vercel&logoColor=white)](https://werewolf-online-ten.vercel.app)
+[![CI](https://github.com/DeanSanjaya/werewolf-online/actions/workflows/ci.yml/badge.svg)](https://github.com/DeanSanjaya/werewolf-online/actions/workflows/ci.yml)
 ![Next.js](https://img.shields.io/badge/Next.js-16-black?style=for-the-badge&logo=next.js)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?style=for-the-badge&logo=typescript&logoColor=white)
 ![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-4-06B6D4?style=for-the-badge&logo=tailwindcss&logoColor=white)
