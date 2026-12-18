@@ -1,3 +1,6 @@
+import type { AvatarConfig } from '@/types/game';
+import { sanitizeAvatarConfig } from '@/lib/avatar';
+
 export interface PlayerSession {
   code: string;
   playerId: string;
@@ -8,6 +11,7 @@ export interface PlayerSession {
 
 const SESSION_PREFIX = 'werewolf_session_';
 const LAST_SESSION_KEY = 'werewolf_last_session';
+const AVATAR_PREF_KEY = 'werewolf_avatar_pref';
 
 export function saveSession(session: PlayerSession): void {
   if (typeof window === 'undefined') return;
@@ -57,5 +61,26 @@ export function clearSession(code: string): void {
     window.localStorage.removeItem(`${SESSION_PREFIX}${normalized}`);
   } catch {
     // Ignore errors
+  }
+}
+
+export function saveAvatarPref(avatar: AvatarConfig): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(AVATAR_PREF_KEY, JSON.stringify(sanitizeAvatarConfig(avatar)));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function loadAvatarPref(): AvatarConfig | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(AVATAR_PREF_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<AvatarConfig>;
+    return sanitizeAvatarConfig(parsed);
+  } catch {
+    return null;
   }
 }
