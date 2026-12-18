@@ -35,23 +35,23 @@ function HomeContent() {
   const [lastSession, setLastSession] = useState<PlayerSession | null>(null);
 
   useEffect(() => {
-    setLastSession(loadLastSession());
-    const savedAvatar = loadAvatarPref();
-    if (savedAvatar) {
-      setAvatar(savedAvatar);
-    } else {
-      const random = generateRandomAvatar();
-      setAvatar(random);
-      saveAvatarPref(random);
-    }
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      setLastSession(loadLastSession());
+      const savedAvatar = loadAvatarPref();
+      if (savedAvatar) {
+        setAvatar(savedAvatar);
+      } else {
+        const random = generateRandomAvatar();
+        setAvatar(random);
+        saveAvatarPref(random);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
   }, []);
-
-  useEffect(() => {
-    if (queryCode) {
-      setTab('join');
-      setRoomCode(queryCode);
-    }
-  }, [queryCode]);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();

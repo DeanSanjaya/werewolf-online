@@ -71,8 +71,7 @@ function RoomContent({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [chatOpenMobile, setChatOpenMobile] = useState(false);
-  const [unreadCount, setUnreadCount] = useState(0);
-  const lastSeenChatCountRef = useRef(0);
+  const [lastSeenChatCount, setLastSeenChatCount] = useState(0);
   const prevPhaseRef = useRef<string | null>(null);
   const lastTickRef = useRef<number | null>(null);
   const versionRef = useRef<number | null>(null);
@@ -81,16 +80,23 @@ function RoomContent({
 
   // Load saved session & preferences from localStorage
   useEffect(() => {
-    const saved = loadSession(code);
-    setSession(saved);
-    setMuted(isSoundMuted());
-    const savedAvatar = loadAvatarPref();
-    if (savedAvatar) {
-      setJoinAvatar(savedAvatar);
-    } else {
-      setJoinAvatar(generateRandomAvatar());
-    }
-    setSessionChecked(true);
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      const saved = loadSession(code);
+      setSession(saved);
+      setMuted(isSoundMuted());
+      const savedAvatar = loadAvatarPref();
+      if (savedAvatar) {
+        setJoinAvatar(savedAvatar);
+      } else {
+        setJoinAvatar(generateRandomAvatar());
+      }
+      setSessionChecked(true);
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [code]);
 
   // Play subtle Web Audio cues on phase transitions
@@ -154,24 +160,17 @@ function RoomContent({
     [code]
   );
 
-  // Track unread chat messages for mobile floating button
-  useEffect(() => {
-    if (!room) return;
-    if (chatOpenMobile) {
-      lastSeenChatCountRef.current = room.chat.length;
-      setUnreadCount(0);
-      return;
-    }
-    const diff = room.chat.length - lastSeenChatCountRef.current;
-    if (diff > 0) setUnreadCount(diff);
-    else if (diff < 0) lastSeenChatCountRef.current = room.chat.length;
-  }, [room, chatOpenMobile]);
+  // Derived unread count for mobile floating button
+  const unreadCount =
+    !room || chatOpenMobile ? 0 : Math.max(0, room.chat.length - lastSeenChatCount);
 
   // Initial fetch + Pusher realtime (when configured) + smart polling fallback
   useEffect(() => {
     if (!session) return;
 
-    fetchState(session, true);
+    const initId = window.setTimeout(() => {
+      void fetchState(session, true);
+    }, 0);
 
     let pusher: Pusher | null = null;
     if (PUSHER_KEY && PUSHER_CLUSTER) {
@@ -179,7 +178,7 @@ function RoomContent({
         pusher = new Pusher(PUSHER_KEY, { cluster: PUSHER_CLUSTER });
         const channel = pusher.subscribe(`room-${code}`);
         channel.bind('state-updated', () => {
-          fetchState(session, false);
+          void fetchState(session, false);
         });
       } catch {
         // Fallback polling continues below
@@ -189,15 +188,16 @@ function RoomContent({
     const pollIntervalMs = PUSHER_KEY && PUSHER_CLUSTER ? 4500 : 1500;
     const timer = window.setInterval(() => {
       if (document.hidden) return;
-      fetchState(session, false);
+      void fetchState(session, false);
     }, pollIntervalMs);
 
     const handleVisibility = () => {
-      if (!document.hidden) fetchState(session, false);
+      if (!document.hidden) void fetchState(session, false);
     };
     document.addEventListener('visibilitychange', handleVisibility);
 
     return () => {
+      window.clearTimeout(initId);
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', handleVisibility);
       if (pusher) {
@@ -210,7 +210,6 @@ function RoomContent({
   // Synchronized countdown timer + automatic expiry check trigger
   useEffect(() => {
     if (!room?.phaseEndsAt) {
-      setSecondsLeft(0);
       return;
     }
 
@@ -225,14 +224,19 @@ function RoomContent({
       }
       if (diffSec === 0 && !triggeredExpiry && session) {
         triggeredExpiry = true;
-        fetchState(session, false);
+        void fetchState(session, false);
       }
     };
 
-    updateTimer();
+    const initialTickId = window.setTimeout(updateTimer, 0);
     const id = window.setInterval(updateTimer, 500);
-    return () => window.clearInterval(id);
+    return () => {
+      window.clearTimeout(initialTickId);
+      window.clearInterval(id);
+    };
   }, [room?.phaseEndsAt, room?.phase, room?.version, session, fetchState]);
+
+  const displaySecondsLeft = room?.phaseEndsAt ? secondsLeft : 0;
 
   async function dispatchAction(payload: RoomActionPayload) {
     if (!session) return;
@@ -580,7 +584,7 @@ function RoomContent({
             ) : (
               <GameArena
                 state={room}
-                secondsLeft={secondsLeft}
+                secondsLeft={displaySecondsLeft}
                 busy={busy}
                 onNightAction={(targetId, mode) =>
                   dispatchAction({ type: 'NIGHT_ACTION', targetId, mode })
@@ -615,7 +619,10 @@ function RoomContent({
       {/* Mobile Floating Chat Button */}
       <button
         type="button"
-        onClick={() => setChatOpenMobile(true)}
+        onClick={() => {
+          setLastSeenChatCount(room.chat.length);
+          setChatOpenMobile(true);
+        }}
         className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] right-4 z-40 inline-flex min-h-13 items-center gap-2 rounded-full bg-amber-500 px-5 text-sm font-bold text-slate-950 shadow-xl shadow-black/40 transition active:scale-95 lg:hidden"
       >
         <MessageSquare className="h-5 w-5" />
@@ -632,14 +639,20 @@ function RoomContent({
         <div
           className="fixed inset-0 z-50 flex items-end bg-black/65 backdrop-blur-sm lg:hidden"
           onClick={(e) => {
-            if (e.target === e.currentTarget) setChatOpenMobile(false);
+            if (e.target === e.currentTarget) {
+              setLastSeenChatCount(room.chat.length);
+              setChatOpenMobile(false);
+            }
           }}
         >
           <div className="w-full">
             <ChatPanel
               state={room}
               isMobileSheet
-              onCloseMobile={() => setChatOpenMobile(false)}
+              onCloseMobile={() => {
+                setLastSeenChatCount(room.chat.length);
+                setChatOpenMobile(false);
+              }}
               onSend={(channel: ChatChannel, text: string) =>
                 dispatchAction({ type: 'SEND_CHAT', channel, text })
               }
